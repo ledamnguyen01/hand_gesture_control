@@ -11,6 +11,8 @@ Tính năng nổi bật:
   - Chế độ Thu gọn khi trình chiếu (Mini Floating Bar luôn nổi trên góc màn hình PowerPoint).
 """
 
+import sys
+import threading
 import time
 import tkinter as tk
 from tkinter import messagebox
@@ -101,6 +103,10 @@ class HandGestureApp:
         # Trạng thái vận hành
         self.cap: cv2.VideoCapture | None = None
         self.camera_running = False
+        self.camera_opening = False
+        self._closing = False
+        self._after_id: str | None = None
+        self._read_fail_count = 0
         self.is_paused = False
         self.is_mini_mode = False
         self.last_frame_bgr = None
@@ -726,51 +732,126 @@ class HandGestureApp:
             self._update_status_badge("PAUSED", "Tạm dừng")
             self._set_action_msg("Đang tạm dừng toàn bộ lệnh điều khiển")
         else:
+            if not self.camera_running:
+                self._update_status_badge("OFF", "Camera tắt")
             self._set_action_msg("Đã tiếp tục nhận diện cử chỉ")
 
     def _toggle_camera(self) -> None:
+        if self.camera_opening:
+            return
         if self.camera_running:
             self._stop_camera()
         else:
             self._start_camera()
 
     def _start_camera(self) -> None:
-        self.cap = cv2.VideoCapture(config.CAMERA_INDEX)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
-        if not self.cap.isOpened():
-            messagebox.showerror("Lỗi Camera", "Không thể mở webcam. Kiểm tra lại thiết bị camera.")
-            self.cap = None
+        """Mở webcam trên luồng nền (daemon thread) + CAP_DSHOW để không bao giờ treo giao diện khi camera bận."""
+        if self.camera_opening or self.camera_running:
             return
+        self.camera_opening = True
+        self.btn_cam.configure(text="Đang mở...", state="disabled")
+        self._set_action_msg("Đang kết nối webcam (nếu Zalo/Zoom đang gọi video hãy tắt camera bên đó)...")
+
+        def _open_worker():
+            cap = None
+            ok_frame = False
+            try:
+                if sys.platform == "win32":
+                    cap = cv2.VideoCapture(config.CAMERA_INDEX, cv2.CAP_DSHOW)
+                else:
+                    cap = cv2.VideoCapture(config.CAMERA_INDEX)
+                if cap is not None and cap.isOpened():
+                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
+                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
+                    ok_frame, _ = cap.read()
+                if not ok_frame and cap is not None:
+                    cap.release()
+                    cap = None
+            except Exception:
+                if cap is not None:
+                    cap.release()
+                cap = None
+
+            if self._closing:
+                if cap is not None:
+                    cap.release()
+                return
+            try:
+                self.root.after(0, lambda c=cap: self._finish_open_camera(c))
+            except Exception:
+                if cap is not None:
+                    cap.release()
+
+        threading.Thread(target=_open_worker, daemon=True).start()
+
+    def _finish_open_camera(self, cap: cv2.VideoCapture | None) -> None:
+        self.camera_opening = False
+        if self._closing:
+            if cap is not None:
+                cap.release()
+            return
+
+        if cap is None:
+            self.btn_cam.configure(
+                text="Bật Camera",
+                state="normal",
+                fg_color=PALETTE["accent"],
+                hover_color=PALETTE["accent_hover"],
+            )
+            self.video_label.configure(
+                image=None,
+                text=(
+                    "Không thể mở webcam\n"
+                    "Camera có thể đang được ứng dụng khác (Zalo, Zoom, Meet...) sử dụng.\n"
+                    "Hãy tắt camera ở ứng dụng kia rồi bấm 'Bật Camera' lại."
+                ),
+            )
+            self._update_status_badge("OFF", "Camera bận")
+            self._set_action_msg("Không mở được webcam — đang bận bởi ứng dụng khác (Zalo/Zoom...)")
+            return
+
+        self.cap = cap
         self.camera_running = True
+        self._read_fail_count = 0
         self.prev_time = time.perf_counter()
         self.btn_cam.configure(
             text="Tắt Camera",
+            state="normal",
             fg_color=PALETTE["red"],
             hover_color=PALETTE["red_hover"],
         )
         self._update_frame()
 
-    def _stop_camera(self) -> None:
+    def _stop_camera(self, reason: str | None = None) -> None:
         self.camera_running = False
+        if self._after_id is not None:
+            try:
+                self.root.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
         self.unified_ctrl.reset()
         if self.cap is not None:
-            self.cap.release()
+            try:
+                self.cap.release()
+            except Exception:
+                pass
             self.cap = None
         self.btn_cam.configure(
             text="Bật Camera",
+            state="normal",
             fg_color=PALETTE["accent"],
             hover_color=PALETTE["accent_hover"],
         )
         self._current_ctk_img = None
         self.video_label.configure(
             image=None,
-            text="Camera đã tắt\nNhấn 'Bật Camera' ở bảng bên phải để khởi chạy",
+            text=reason or "Camera đã tắt\nNhấn 'Bật Camera' ở bảng bên phải để khởi chạy",
         )
         self._update_status_badge("OFF", "Camera tắt")
         self._highlight_gesture_row(None)
         self.fps_label.configure(text="0.0 FPS · 0.0 ms")
-        self._set_action_msg("Camera đã tắt")
+        self._set_action_msg(reason or "Camera đã tắt")
 
     def _update_status_badge(self, status: str, gesture: str) -> None:
         key = (status, gesture)
@@ -837,14 +918,20 @@ class HandGestureApp:
     # VÒNG LẶP XỬ LÝ KHUNG HÌNH KHÔNG BLOCK GUI (root.after)
     # ------------------------------------------------------------------
     def _update_frame(self) -> None:
-        if not self.camera_running or self.cap is None:
+        self._after_id = None
+        if not self.camera_running or self.cap is None or self._closing:
             return
 
         t_start = time.perf_counter()
         ok, raw_frame = self.cap.read()
         if not ok:
-            self.root.after(30, self._update_frame)
+            self._read_fail_count += 1
+            if self._read_fail_count >= 15:
+                self._stop_camera("Mất tín hiệu webcam (camera bị ngắt hoặc bị ứng dụng khác chiếm quyền).")
+                return
+            self._after_id = self.root.after(40, self._update_frame)
             return
+        self._read_fail_count = 0
 
         denoise_mode, light_mode = PREPROCESS_OPTIONS[self.prep_var.get()]
         frame_bgr, frame_rgb = preprocess_pipeline(raw_frame, denoise_mode, light_mode)
@@ -911,14 +998,17 @@ class HandGestureApp:
             self._set_action_msg(action_msg)
 
         # Lặp lại sau 15 ms (~60 Hz trần) mà không block luồng sự kiện GUI
-        self.root.after(15, self._update_frame)
+        if self.camera_running and not self._closing:
+            self._after_id = self.root.after(15, self._update_frame)
 
     def _on_close(self) -> None:
+        self._closing = True
         self._stop_camera()
         if self.mini_win is not None and self.mini_win.winfo_exists():
             self.mini_win.destroy()
         self.overlay.destroy()
         self.tracker.close()
+        self.root.quit()
         self.root.destroy()
 
 
