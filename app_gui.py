@@ -55,12 +55,12 @@ PALETTE = {
 }
 
 PREPROCESS_OPTIONS = {
-    "Ảnh gốc (tắt tiền xử lý)": ("none", "none"),
-    "Lọc Gaussian (GaussianBlur)": ("gaussian", "none"),
-    "Lọc trung vị (medianBlur)": ("median", "none"),
-    "Tăng sáng Gamma (kênh Y)": ("none", "gamma"),
-    "Cân bằng CLAHE (kênh Y)": ("none", "clahe"),
-    "Kết hợp Gaussian + CLAHE": ("gaussian", "clahe"),
+    "Mặc định (Ảnh gốc)": ("none", "none"),
+    "Khử nhiễu mịn — Gaussian": ("gaussian", "none"),
+    "Khử nhiễu hạt — Median": ("median", "none"),
+    "Hỗ trợ thiếu sáng — Gamma": ("none", "gamma"),
+    "Cân bằng ngược sáng — CLAHE": ("none", "clahe"),
+    "Tối ưu thiếu sáng (Gaussian + CLAHE)": ("gaussian", "clahe"),
 }
 
 BRUSH_SWATCHES = [
@@ -112,7 +112,7 @@ class HandGestureApp:
         self._last_badge_key: tuple | None = None
 
         # Biến giao diện & tham chiếu widget
-        self.prep_var = tk.StringVar(value="Ảnh gốc (tắt tiền xử lý)")
+        self.prep_var = tk.StringVar(value="Mặc định (Ảnh gốc)")
         self.selected_brush = "Do"
         self.swatch_buttons: dict[str, ctk.CTkButton] = {}
         self.mini_swatch_buttons: dict[str, ctk.CTkButton] = {}
@@ -314,8 +314,8 @@ class HandGestureApp:
         )
         self.btn_pause.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-        # Card 2: Tiền xử lý ảnh (Chương 2)
-        prep_card = self._make_card(ctrl_col, "2. Tiền xử lý ảnh (Chương 2)")
+        # Card 2: Cải thiện hình ảnh Camera (ứng dụng tiền xử lý Chương 2)
+        prep_card = self._make_card(ctrl_col, "2. Cải thiện hình ảnh Camera")
         self.prep_menu = ctk.CTkOptionMenu(
             prep_card,
             variable=self.prep_var,
@@ -331,7 +331,7 @@ class HandGestureApp:
             dropdown_fg_color=PALETTE["card"],
             dropdown_text_color=PALETTE["ink"],
             dropdown_hover_color=PALETTE["accent_tint"],
-            command=lambda val: self._set_action_msg(f"Đổi tiền xử lý: {val}"),
+            command=lambda val: self._set_action_msg(f"Chế độ ảnh camera: {val}"),
         )
         self.prep_menu.pack(fill="x", padx=10, pady=(0, 10))
 
