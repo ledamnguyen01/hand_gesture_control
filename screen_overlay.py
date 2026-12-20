@@ -7,10 +7,13 @@ Nâng cấp:
   - bring_to_top(): nâng Z-order bằng Win32 SetWindowPos (SWP_NOACTIVATE) để luôn nổi trên PowerPoint Full-Screen.
   - Hỗ trợ Undo 1 nét vẽ trọn vẹn (begin_stroke / undo_last_stroke).
   - Tái sử dụng 1 item vòng tròn _cursor_dot bằng canvas.coords() thay vì tạo/xóa mỗi khung hình.
+  - Floating Desktop HUD Pill (góc dưới-phải, xuyên chuột 100%): luôn hiển thị cử chỉ & thao tác
+    đang nhận diện ngay cả khi người dùng thu nhỏ hoặc đi ra ngoài cửa sổ ứng dụng.
 """
 
 import ctypes
 import os
+import time
 import tkinter as tk
 from datetime import datetime
 from PIL import ImageGrab
@@ -26,6 +29,22 @@ HWND_TOPMOST = -1
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
+
+# Nhãn tiếng Việt thân thiện cho Floating Desktop HUD
+GESTURE_LABELS_VN = {
+    "NONE": "Chưa thấy bàn tay",
+    "UNKNOWN": "Đang chuyển tay...",
+    "FIST": "Nắm tay · Khóa lệnh",
+    "ONE_FINGER": "1 ngón · Rê chuột",
+    "PINCH": "Chụm · Click / Kéo thả",
+    "TWO_FINGERS": "2 ngón · Cuộn trang",
+    "THREE_FINGERS": "3 ngón · Slide kế tiếp",
+    "FOUR_FINGERS": "4 ngón · Slide trước",
+    "THUMB_UP": "Ngón cái lên · Tăng loa",
+    "THUMB_DOWN": "Ngón cái xuống · Giảm loa",
+    "DRAW_SIGN": "Trỏ + Út · Vẽ màn hình",
+    "OPEN_PALM": "Xòe 5 ngón · Xóa nét",
+}
 
 
 class ScreenOverlay:
@@ -61,10 +80,145 @@ class ScreenOverlay:
         self._stroke_tags: list[str] = []
         self._current_stroke_tag: str | None = None
         self._hwnd: int = 0
+        self._last_topmost_ts: float = 0.0
+
+        # Khởi tạo sẵn Floating Desktop HUD Pill ở góc dưới-phải (xuyên chuột, ẩn khi camera tắt)
+        self._hud_visible = False
+        self._last_hud_key: tuple | None = None
+        self._init_floating_hud()
 
         # Áp dụng cờ xuyên chuột Win32 sau khi cửa sổ đã tạo handle HWND
         self.win.update_idletasks()
         self._enable_click_through()
+
+    def _init_floating_hud(self) -> None:
+        """Tạo sẵn thẻ HUD gọn đẹp (Light Mode) ở góc dưới-phải, ngay phía trên taskbar Windows."""
+        hud_w, hud_h = 276, 58
+        margin_r, margin_b = 20, 62
+        x2 = self.screen_w - margin_r
+        y2 = self.screen_h - margin_b
+        x1 = x2 - hud_w
+        y1 = y2 - hud_h
+        self._hud_rect = (x1, y1, x2, y2)
+
+        self._hud_bg = self.canvas.create_rectangle(
+            x1, y1, x2, y2,
+            fill="#FFFFFF", outline="#CBD5E1", width=2, state="hidden", tags="desktop_hud",
+        )
+        self._hud_accent = self.canvas.create_rectangle(
+            x1, y1, x1 + 6, y2,
+            fill="#2563EB", outline="", state="hidden", tags="desktop_hud",
+        )
+        self._hud_dot = self.canvas.create_oval(
+            x1 + 16, y1 + 14, x1 + 26, y1 + 24,
+            fill="#16A34A", outline="", state="hidden", tags="desktop_hud",
+        )
+        self._hud_title = self.canvas.create_text(
+            x1 + 34, y1 + 19,
+            text="Sẵn sàng",
+            anchor="w",
+            fill="#18181B",
+            font=("Segoe UI", 10, "bold"),
+            state="hidden",
+            tags="desktop_hud",
+        )
+        self._hud_sub = self.canvas.create_text(
+            x1 + 16, y1 + 40,
+            text="Đang chờ cử chỉ tay...",
+            anchor="w",
+            fill="#64748B",
+            font=("Segoe UI", 9),
+            state="hidden",
+            tags="desktop_hud",
+        )
+        # Thanh tiến độ xóa nét 0.8s nằm sát mép dưới thẻ HUD
+        self._hud_bar_bg = self.canvas.create_rectangle(
+            x1 + 6, y2 - 5, x2 - 2, y2 - 1,
+            fill="#E2E8F0", outline="", state="hidden", tags="desktop_hud",
+        )
+        self._hud_bar_fill = self.canvas.create_rectangle(
+            x1 + 6, y2 - 5, x1 + 6, y2 - 1,
+            fill="#D97706", outline="", state="hidden", tags="desktop_hud",
+        )
+
+    def set_hud_visible(self, visible: bool) -> None:
+        """Bật hoặc ẩn thẻ HUD nổi ngoài màn hình."""
+        if visible == self._hud_visible:
+            return
+        self._hud_visible = visible
+        state = "normal" if visible else "hidden"
+        for item in (self._hud_bg, self._hud_accent, self._hud_dot, self._hud_title, self._hud_sub):
+            self.canvas.itemconfigure(item, state=state)
+        if not visible:
+            self.canvas.itemconfigure(self._hud_bar_bg, state="hidden")
+            self.canvas.itemconfigure(self._hud_bar_fill, state="hidden")
+            self._last_hud_key = None
+        else:
+            self.canvas.tag_raise("desktop_hud")
+            self.bring_to_top()
+
+    def update_hud(
+        self,
+        status: str,
+        gesture: str,
+        action_text: str,
+        clear_ratio: float = 0.0,
+    ) -> None:
+        """Cập nhật nội dung thẻ HUD nổi ngoài màn hình (chỉ vẽ lại khi trạng thái đổi)."""
+        if not self._hud_visible:
+            return
+
+        # Định kỳ giữ Z-order mỗi 2 giây để luôn nổi trên PowerPoint / Chrome mà không tốn CPU
+        now = time.monotonic()
+        if now - self._last_topmost_ts > 2.0:
+            self._last_topmost_ts = now
+            self.bring_to_top()
+
+        ratio_bucket = round(min(1.0, max(0.0, clear_ratio)), 2)
+        short_action = action_text[:34] if action_text else ""
+        key = (status, gesture, short_action, ratio_bucket)
+        if key == self._last_hud_key:
+            return
+        self._last_hud_key = key
+
+        if status == "PAUSED":
+            color = "#D97706"
+            title = "Đang tạm dừng (F9 mở lại)"
+        elif gesture == "FIST":
+            color = "#DC2626"
+            title = "Nắm tay · Khóa lệnh"
+        elif gesture == "DRAW_SIGN":
+            color = "#D97706"
+            title = GESTURE_LABELS_VN["DRAW_SIGN"]
+        elif gesture == "PINCH":
+            color = "#2563EB"
+            title = GESTURE_LABELS_VN["PINCH"]
+        elif status == "TRIGGERED":
+            color = "#2563EB"
+            title = GESTURE_LABELS_VN.get(gesture, gesture)
+        elif status == "CONTINUOUS":
+            color = "#16A34A"
+            title = GESTURE_LABELS_VN.get(gesture, gesture)
+        else:
+            color = "#94A3B8"
+            title = GESTURE_LABELS_VN.get(gesture, "Đang chờ cử chỉ...")
+
+        self.canvas.itemconfigure(self._hud_accent, fill=color)
+        self.canvas.itemconfigure(self._hud_dot, fill=color)
+        self.canvas.itemconfigure(self._hud_title, text=title)
+        self.canvas.itemconfigure(self._hud_sub, text=short_action or "Nhấn F9 để tạm dừng nhanh")
+
+        if ratio_bucket > 0.0:
+            x1, _y1, x2, y2 = self._hud_rect
+            bar_w = (x2 - 2) - (x1 + 6)
+            self.canvas.coords(self._hud_bar_fill, x1 + 6, y2 - 5, x1 + 6 + bar_w * ratio_bucket, y2 - 1)
+            self.canvas.itemconfigure(self._hud_bar_bg, state="normal")
+            self.canvas.itemconfigure(self._hud_bar_fill, state="normal")
+        else:
+            self.canvas.itemconfigure(self._hud_bar_bg, state="hidden")
+            self.canvas.itemconfigure(self._hud_bar_fill, state="hidden")
+
+        self.canvas.tag_raise("desktop_hud")
 
     def _enable_click_through(self) -> None:
         """Gắn WS_EX_LAYERED | WS_EX_TRANSPARENT để mọi cú click chuột đi xuyên xuống PowerPoint."""
@@ -122,6 +276,8 @@ class ScreenOverlay:
             joinstyle=tk.ROUND,
             tags=("stroke", self._current_stroke_tag),
         )
+        if self._hud_visible:
+            self.canvas.tag_raise("desktop_hud")
 
     def undo_last_stroke(self) -> bool:
         """Hoàn tác (xóa) nét vẽ gần nhất trên màn hình. Trả về True nếu có nét để xóa."""
@@ -152,14 +308,19 @@ class ScreenOverlay:
         self.update_pen_indicator(None, None)
 
     def save_screenshot(self, output_dir: str = "outputs") -> str:
-        """Chụp toàn màn hình thật (bao gồm cả slide PowerPoint + nét vẽ đè lên)."""
+        """Chụp toàn màn hình thật (bao gồm cả slide PowerPoint + nét vẽ đè lên, tạm ẩn HUD khi chụp)."""
         os.makedirs(output_dir, exist_ok=True)
         fname = f"screen_canvas_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
         out_path = os.path.join(output_dir, fname)
+        was_hud = self._hud_visible
         self.update_pen_indicator(None, None)
+        if was_hud:
+            self.set_hud_visible(False)
         self.win.update()
         img = ImageGrab.grab()
         img.save(out_path)
+        if was_hud:
+            self.set_hud_visible(True)
         return out_path
 
     def destroy(self) -> None:

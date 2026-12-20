@@ -24,13 +24,15 @@ MP_MIN_DETECTION_CONF = 0.7
 MP_MIN_TRACKING_CONF = 0.6
 
 # 4. Tham số trích xuất đặc trưng & phân loại cử chỉ (Chương 6 & 7)
-FINGER_EXTEND_RATIO = 1.1    # Biên 1.1: dist(TIP, P0) > 1.1 * dist(PIP, P0) tránh nhấp nháy 0/1
-PINCH_THRESHOLD = 0.30       # Ngưỡng chụm ngón cái–trỏ: d_norm(P4, P8) < 0.30
-PINCH_FREEZE_THRESHOLD = 0.42  # Vùng sắp chụm: đóng băng tọa độ chuột tránh trượt điểm click
+FINGER_EXTEND_RATIO = 1.1      # Biên 1.1: dist(TIP, P0) > 1.1 * dist(PIP, P0) tránh nhấp nháy 0/1
+PINCH_THRESHOLD = 0.36         # Ngưỡng vào chụm ngón cái–trỏ: d_norm(P4, P8) < 0.36 (dễ chụm tự nhiên)
+PINCH_RELEASE_THRESHOLD = 0.42 # Ngưỡng nhả chụm (hysteresis): chống nhấp nháy khi đang giữ kéo thả
+PINCH_FREEZE_THRESHOLD = 0.46  # Vùng sắp chụm: đóng băng tọa độ chuột tránh trượt điểm click
 
 # 5. Tham số tách luồng chống nhiễu (Hình 3.2)
-STABILITY_FRAMES = 4         # Số khung liên tiếp cần giữ ổn định cho lệnh rời rạc (3–5 khung)
-COOLDOWN_SEC = 0.6           # Thời gian chờ giữa 2 lệnh rời rạc (0.5–0.8 giây)
+STABILITY_FRAMES = 4           # Số khung liên tiếp cần giữ ổn định cho lệnh rời rạc (3–5 khung)
+PENDING_GRACE_FRAMES = 5       # Số khung đệm bỏ qua nhiễu thoáng qua trước khi xả kéo thả / ngắt nét (~150 ms)
+COOLDOWN_SEC = 0.6             # Thời gian chờ giữa 2 lệnh rời rạc (0.5–0.8 giây)
 ESC_HOLD_SEC = 0.9           # Giữ cử chỉ 3 ngón ~0.8–1.0s trước khi gửi Esc (PowerPoint)
 CLEAR_HOLD_SEC = 0.8         # Giữ xòe 5 ngón ~0.8s để xóa sạch nét vẽ trên màn hình
 DRAG_HOLD_SEC = 0.35         # Giữ chụm > 0.35s để chuyển từ Click sang Kéo thả

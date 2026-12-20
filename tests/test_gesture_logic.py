@@ -139,6 +139,14 @@ class TestFeatureAndGesture(unittest.TestCase):
         self.assertEqual(feats["thumb_dir"], "neutral")
         self.assertEqual(classify_raw_gesture(feats), "UNKNOWN")
 
+    def test_pinch_hysteresis_prevents_fist_swallow_while_dragging(self):
+        # Đang chụm giữ (was_pinching=True), ngón trỏ hơi cong xuống khiến fingers=[0,0,0,0,0] và d_norm=0.39 < 0.42
+        feats = {"fingers": [0, 0, 0, 0, 0], "pinch_dist": 0.39, "thumb_dir": "neutral"}
+        self.assertEqual(classify_raw_gesture(feats, was_pinching=True), "PINCH")
+        # Khi mở rộng >= 0.42 -> thoát PINCH bình thường
+        feats_open = {"fingers": [0, 0, 0, 0, 0], "pinch_dist": 0.45, "thumb_dir": "neutral"}
+        self.assertEqual(classify_raw_gesture(feats_open, was_pinching=True), "FIST")
+
 
 class TestGestureStabilizer(unittest.TestCase):
     def test_fist_and_pause_lock_and_reset(self):

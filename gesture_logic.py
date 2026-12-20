@@ -76,12 +76,12 @@ def compute_features(landmarks_px: list[tuple[float, float]]) -> dict:
     }
 
 
-def classify_raw_gesture(features: dict) -> str:
+def classify_raw_gesture(features: dict, was_pinching: bool = False) -> str:
     """
     Phân loại cử chỉ sơ bộ bằng bộ luật hình học (if–elif) theo Chương 7.
     Bộ cử chỉ thống nhất (mỗi cử chỉ 1 chức năng riêng, không xung đột):
       - FIST          : [0,0,0,0,0] -> Khóa / tạm dừng lệnh chung
-      - PINCH         : d_norm < 0.30 -> Click trái / Kéo thả
+      - PINCH         : d_norm < 0.36 (có hysteresis giữ tới 0.42) -> Click trái / Kéo thả
       - THUMB_UP/DOWN : [1,0,0,0,0] -> Tăng / giảm âm lượng Windows
       - DRAW_SIGN     : [*,1,0,0,1] (trỏ + út) -> Vẽ trực tiếp lên màn hình thật
       - ONE_FINGER    : [*,1,0,0,0] -> Rê con trỏ chuột (EMA)
@@ -94,13 +94,16 @@ def classify_raw_gesture(features: dict) -> str:
     pinch_dist = features["pinch_dist"]
     thumb_dir = features["thumb_dir"]
 
-    # 1. Nắm tay (5 ngón đều gập) -> luôn ưu tiên nhận diện làm trạng thái khóa chung
+    # 1. Chụm ngón cái + ngón trỏ (có hysteresis khi đang giữ chụm để không bị FIST nuốt mất khi kéo thả)
+    if fingers[2:] == [0, 0, 0]:
+        if was_pinching and pinch_dist < config.PINCH_RELEASE_THRESHOLD:
+            return "PINCH"
+        if pinch_dist < config.PINCH_THRESHOLD and (fingers[0] == 1 or fingers[1] == 1):
+            return "PINCH"
+
+    # 2. Nắm tay (5 ngón đều gập) -> trạng thái khóa lệnh chung
     if fingers == [0, 0, 0, 0, 0]:
         return "FIST"
-
-    # 2. Chụm ngón cái + ngón trỏ (khi 3 ngón còn lại đều gập)
-    if pinch_dist < config.PINCH_THRESHOLD and fingers[2:] == [0, 0, 0]:
-        return "PINCH"
 
     # 3. Chỉ giơ ngón cái -> phân biệt hướng lên (tăng âm lượng) và hướng xuống (giảm âm lượng)
     # Nếu ngón cái nằm ngang (neutral) -> trả về UNKNOWN để tránh tự tăng âm lượng ngoài ý muốn

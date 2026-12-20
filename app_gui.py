@@ -118,6 +118,8 @@ class HandGestureApp:
         self._hotkey_after_id: str | None = None
         self._f9_was_down = False
         self._read_fail_count = 0
+        self._pending_count = 0
+        self._was_pinching = False
         self.is_paused = False
         self.is_mini_mode = False
         self.last_frame_bgr = None
@@ -132,6 +134,7 @@ class HandGestureApp:
         # Biến giao diện & tham chiếu widget
         self.prep_var = tk.StringVar(value="Mặc định (Ảnh gốc)")
         self.ar_hud_var = tk.BooleanVar(value=True)
+        self.desktop_hud_var = tk.BooleanVar(value=True)
         self.selected_brush = "Do"
         self._last_brush_color = "Do"
         self.swatch_buttons: dict[str, ctk.CTkButton] = {}
@@ -229,6 +232,25 @@ class HandGestureApp:
             ),
         )
         self.hud_switch.pack(side="right", padx=(0, 12))
+
+        self.desktop_hud_switch = ctk.CTkSwitch(
+            top_inner,
+            text="HUD màn hình",
+            variable=self.desktop_hud_var,
+            onvalue=True,
+            offvalue=False,
+            font=("Segoe UI", 11, "bold"),
+            text_color=PALETTE["ink"],
+            progress_color=PALETTE["accent"],
+            button_color="#FFFFFF",
+            button_hover_color=PALETTE["soft"],
+            fg_color=PALETTE["border_strong"],
+            width=36,
+            switch_width=34,
+            switch_height=18,
+            command=self._on_toggle_desktop_hud,
+        )
+        self.desktop_hud_switch.pack(side="right", padx=(0, 12))
 
         # 2) Khung nội dung chính 2 cột
         body = ctk.CTkFrame(self.root, fg_color="transparent")
@@ -895,12 +917,22 @@ class HandGestureApp:
                     text_color=PALETTE["ink"],
                 )
 
+    def _on_toggle_desktop_hud(self) -> None:
+        show = bool(self.desktop_hud_var.get()) and self.camera_running
+        self.overlay.set_hud_visible(show)
+        self._set_action_msg(
+            "Đã bật thẻ HUD nổi ngoài màn hình" if self.desktop_hud_var.get() else "Đã tắt thẻ HUD nổi ngoài màn hình"
+        )
+
     def _toggle_pause(self) -> None:
         self.is_paused = not self.is_paused
         self._sync_pause_visuals()
         if self.is_paused:
+            self._pending_count = 0
+            self._was_pinching = False
             self.unified_ctrl.reset()
             self._update_status_badge("PAUSED", "Tạm dừng")
+            self.overlay.update_hud("PAUSED", "NONE", "Đang tạm dừng (F9 mở lại)")
             self._set_action_msg("Đang tạm dừng toàn bộ lệnh điều khiển (F9 để mở lại)")
         else:
             if not self.camera_running:
@@ -1006,6 +1038,8 @@ class HandGestureApp:
         self.cap = cap
         self.camera_running = True
         self._read_fail_count = 0
+        self._pending_count = 0
+        self._was_pinching = False
         self.prev_time = time.perf_counter()
         self.btn_cam.configure(
             text="Tắt Camera",
@@ -1013,6 +1047,7 @@ class HandGestureApp:
             fg_color=PALETTE["red"],
             hover_color=PALETTE["red_hover"],
         )
+        self.overlay.set_hud_visible(bool(self.desktop_hud_var.get()))
         self._update_frame()
 
     def _clear_video_image(self, text: str) -> None:
@@ -1029,6 +1064,9 @@ class HandGestureApp:
                 pass
             self._after_id = None
         self.unified_ctrl.reset()
+        self._pending_count = 0
+        self._was_pinching = False
+        self.overlay.set_hud_visible(False)
         if self.cap is not None:
             try:
                 self.cap.release()
@@ -1140,7 +1178,8 @@ class HandGestureApp:
         raw_gesture = None
         if landmarks_px is not None:
             features = compute_features(landmarks_px)
-            raw_gesture = classify_raw_gesture(features)
+            raw_gesture = classify_raw_gesture(features, was_pinching=self._was_pinching)
+        self._was_pinching = raw_gesture == "PINCH"
 
         res = self.stabilizer.update(
             raw_gesture=raw_gesture,
@@ -1148,10 +1187,12 @@ class HandGestureApp:
             continuous_gestures=UnifiedController.CONTINUOUS_GESTURES,
         )
 
-        # Điều phối lệnh thống nhất theo Lưu đồ Hình 3.2 (có xử lý nhánh PENDING & chống crash FAILSAFE)
+        # Điều phối lệnh thống nhất theo Lưu đồ Hình 3.2 (có vùng đệm PENDING_GRACE_FRAMES & chống crash FAILSAFE)
         action_msg = "Đang chờ thao tác"
         try:
             if res.should_reset:
+                self._pending_count = 0
+                self._was_pinching = False
                 self.unified_ctrl.reset()
                 if self.is_paused:
                     action_msg = "Đang tạm dừng lệnh (F9 để mở lại)"
@@ -1160,8 +1201,14 @@ class HandGestureApp:
                 else:
                     action_msg = "Không phát hiện bàn tay trong khung hình"
             elif res.status == "PENDING":
-                action_msg = self.unified_ctrl.on_pending()
+                self._pending_count += 1
+                # Chỉ xả kéo thả / ngắt nét khi nhiễu kéo dài >= PENDING_GRACE_FRAMES (5 khung ~150 ms)
+                if self._pending_count >= config.PENDING_GRACE_FRAMES:
+                    action_msg = self.unified_ctrl.on_pending()
+                else:
+                    action_msg = "Đang giữ ổn định..."
             elif features is not None:
+                self._pending_count = 0
                 if res.status == "CONTINUOUS":
                     action_msg = self.unified_ctrl.handle_continuous(features, res.gesture)
                 elif res.status == "TRIGGERED":
@@ -1169,6 +1216,8 @@ class HandGestureApp:
         except pyautogui.FailSafeException:
             # An toàn tuyệt đối nếu con trỏ chạm góc màn hình -> tự bật Pause thay vì treo app
             self.is_paused = True
+            self._pending_count = 0
+            self._was_pinching = False
             self.unified_ctrl.reset()
             self._sync_pause_visuals()
             action_msg = "Đã kích hoạt tự bảo vệ góc màn hình — tạm dừng lệnh (F9 để mở lại)"
@@ -1178,10 +1227,13 @@ class HandGestureApp:
         fps = 1.0 / max(t_now - self.prev_time, 1e-6)
         self.prev_time = t_now
 
-        # Cập nhật badge trạng thái (hiện đếm ngược xóa nét nếu đang giữ OPEN_PALM)
+        # Cập nhật badge trạng thái & Floating Desktop HUD ngoài màn hình (luôn chạy kể cả khi ẩn app chính)
         badge_status = "PAUSED" if self.is_paused else res.status
         clear_hint = None if self.is_paused else self.unified_ctrl.clear_progress_text
+        clear_ratio = 0.0 if self.is_paused else self.unified_ctrl.clear_progress_ratio
         self._update_status_badge(badge_status, res.gesture, custom_text=clear_hint)
+        if self.desktop_hud_var.get():
+            self.overlay.update_hud(badge_status, res.gesture, action_msg, clear_ratio=clear_ratio)
 
         # Ghi sự kiện vào nhật ký HUD
         self.ar_hud.log_event(action_msg)
@@ -1190,7 +1242,6 @@ class HandGestureApp:
         if not self.is_mini_mode:
             self.last_frame_bgr = frame_bgr.copy()
             if self.ar_hud_var.get():
-                clear_ratio = 0.0 if self.is_paused else self.unified_ctrl.clear_progress_ratio
                 self.ar_hud.draw(
                     frame_bgr=frame_bgr,
                     landmarks_px=landmarks_px,
