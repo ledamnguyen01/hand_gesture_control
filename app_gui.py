@@ -106,7 +106,7 @@ class HandGestureApp:
         # Lớp phủ vẽ toàn màn hình trong suốt (xuyên chuột) & các module xử lý lõi
         self.overlay = ScreenOverlay(self.root)
         self.tracker = HandTracker()
-        self.stabilizer = GestureStabilizer()
+        self.stabilizer = GestureStabilizer(hold_sec=config.HOLD_DURATION_SEC)
         self.unified_ctrl = UnifiedController(overlay=self.overlay)
         self.ar_hud = ARHudOverlay()
 
@@ -122,6 +122,7 @@ class HandGestureApp:
         self._read_fail_count = 0
         self._pending_count = 0
         self._was_pinching = False
+        self._volume_hud_until: float = 0.0
         self.is_paused = False
         self.is_mini_mode = False
         self.last_frame_bgr = None
@@ -384,6 +385,32 @@ class HandGestureApp:
             command=self._toggle_pause,
         )
         self.btn_pause.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        # Thanh chỉnh nhanh thời gian giữ lệnh rời rạc (0.4s – 2.0s) chống kích hoạt nhầm
+        hold_head = ctk.CTkFrame(op_card, fg_color="transparent")
+        hold_head.pack(fill="x", padx=9)
+        ctk.CTkLabel(
+            hold_head, text="Thời gian giữ lệnh", font=("Segoe UI", 11), text_color=PALETTE["muted"]
+        ).pack(side="left")
+        self.hold_label = ctk.CTkLabel(
+            hold_head, text=f"{config.HOLD_DURATION_SEC:.1f} s", font=("Consolas", 11, "bold"), text_color=PALETTE["ink"]
+        )
+        self.hold_label.pack(side="right")
+
+        self.hold_slider = ctk.CTkSlider(
+            op_card,
+            from_=0.4,
+            to=2.0,
+            number_of_steps=16,
+            height=14,
+            progress_color=PALETTE["accent"],
+            button_color=PALETTE["accent"],
+            button_hover_color=PALETTE["accent_hover"],
+            fg_color=PALETTE["border_strong"],
+            command=self._on_hold_duration_change,
+        )
+        self.hold_slider.set(config.HOLD_DURATION_SEC)
+        self.hold_slider.pack(fill="x", padx=9, pady=(2, 8))
 
         # Card 2: Cải thiện hình ảnh Camera (ứng dụng tiền xử lý Chương 2)
         prep_card = self._make_card(ctrl_col, "2. Cải thiện hình ảnh Camera", bottom_pad=6)
@@ -956,6 +983,12 @@ class HandGestureApp:
         else:
             self._select_brush("Tay")
 
+    def _on_hold_duration_change(self, val: float) -> None:
+        sec = round(float(val), 1)
+        self.stabilizer.hold_sec = sec
+        self.unified_ctrl.clear_hold_sec = sec
+        self.hold_label.configure(text=f"{sec:.1f} s")
+
     def _on_thickness_change(self, val: float) -> None:
         px = int(round(val))
         self.unified_ctrl.canvas_ctrl.set_thickness(px)
@@ -1303,6 +1336,8 @@ class HandGestureApp:
                     action_msg = self.unified_ctrl.handle_discrete(res.gesture)
                     if res.gesture == "DRAW_SIGN":
                         self._sync_draw_mode_visuals()
+                    elif res.gesture in ("THUMB_UP", "THUMB_DOWN"):
+                        self._volume_hud_until = time.monotonic() + 1.8
         except pyautogui.FailSafeException:
             # An toàn tuyệt đối nếu con trỏ chạm góc màn hình -> tự bật Pause thay vì treo app
             self.is_paused = True
@@ -1321,13 +1356,30 @@ class HandGestureApp:
         badge_status = "PAUSED" if self.is_paused else res.status
         clear_hint = None if self.is_paused else self.unified_ctrl.clear_progress_text
         clear_ratio = 0.0 if self.is_paused else self.unified_ctrl.clear_progress_ratio
+        hold_ratio = 0.0 if self.is_paused else (res.hold_progress if res.status == "PENDING" else 0.0)
         draw_mode_on = self.unified_ctrl.draw_mode
-        if not self.is_paused and draw_mode_on and clear_hint is None and res.gesture != "FIST":
+
+        vol_pct = None
+        vol_dir = ""
+        if not self.is_paused and time.monotonic() < self._volume_hud_until:
+            vol_pct = self.unified_ctrl.vol_ctrl.last_volume_percent
+            vol_dir = self.unified_ctrl.vol_ctrl.last_volume_dir
+
+        if not self.is_paused and hold_ratio > 0.0 and clear_hint is None:
+            clear_hint = f"Đang giữ ({int(hold_ratio * 100)}%): {res.gesture}"
+        elif not self.is_paused and draw_mode_on and clear_hint is None and res.gesture != "FIST":
             clear_hint = "BÚT VẼ · 1 ngón vẽ" if res.gesture == "ONE_FINGER" else "BÚT VẼ · Nhấc bút"
         self._update_status_badge(badge_status, res.gesture, custom_text=clear_hint)
         if self.desktop_hud_var.get():
             self.overlay.update_hud(
-                badge_status, res.gesture, action_msg, clear_ratio=clear_ratio, draw_mode=draw_mode_on
+                badge_status,
+                res.gesture,
+                action_msg,
+                clear_ratio=clear_ratio,
+                draw_mode=draw_mode_on,
+                hold_ratio=hold_ratio,
+                volume_percent=vol_pct,
+                volume_dir=vol_dir,
             )
 
         # Ghi sự kiện vào nhật ký HUD
@@ -1344,7 +1396,7 @@ class HandGestureApp:
                     status=badge_status,
                     gesture="DRAW_SIGN" if (draw_mode_on and res.gesture == "ONE_FINGER") else res.gesture,
                     fps=fps,
-                    clear_ratio=clear_ratio,
+                    clear_ratio=max(clear_ratio, hold_ratio),
                     brush_color_bgr=self.unified_ctrl.canvas_ctrl.brush_color,
                 )
             else:

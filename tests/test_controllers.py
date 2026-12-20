@@ -258,13 +258,13 @@ class TestUnifiedController(unittest.TestCase):
         uc.handle_discrete("THUMB_DOWN")
         self.assertAlmostEqual(ep.level, 0.50)
 
-        # 4. Xòe 5 ngón giữ đủ 0.8s -> có tiến độ đếm ngược và xóa toàn bộ nét vẽ đúng 1 lần
+        # 4. Xòe 5 ngón giữ đủ 1.0s -> có tiến độ đếm ngược và xóa toàn bộ nét vẽ đúng 1 lần
         uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=5.0)
         uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=5.5)
         self.assertEqual(ov.cleared, 0)
-        self.assertIn("0.5/0.8s", uc.clear_progress_text)
-        uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=5.9)
-        uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=6.2)
+        self.assertIn("0.5/1.0s", uc.clear_progress_text)
+        uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=6.1)
+        uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=6.4)
         self.assertEqual(ov.cleared, 1)
 
     def test_on_pending_prevents_stuck_drag_stray_line_false_clear_and_dropped_click(self):

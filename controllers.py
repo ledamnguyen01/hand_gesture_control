@@ -10,7 +10,9 @@ Gồm 4 bộ điều khiển chuyên biệt và 1 bộ điều phối thống nh
   5. UnifiedController    : Kết hợp cả 4 bộ trên thành 1 bộ cử chỉ không xung đột (1 cử chỉ = 1 lệnh), xử lý an toàn cả nhánh PENDING.
 """
 
+import ctypes
 import os
+import sys
 import time
 from datetime import datetime
 
@@ -181,13 +183,32 @@ class PowerPointController:
 
 
 class VolumeController:
-    """Điều chỉnh âm lượng Windows theo bước bằng Pycaw (ngón cái hướng lên / hướng xuống)."""
+    """Điều chỉnh âm lượng Windows theo bước bằng Pycaw + kích hoạt thanh OSD gốc Windows."""
 
-    def __init__(self, step: float = 0.05, endpoint=None):
+    VK_VOLUME_DOWN = 0xAE
+    VK_VOLUME_UP = 0xAF
+    KEYEVENTF_KEYUP = 0x0002
+
+    def __init__(self, step: float = 0.05, endpoint=None, show_os_osd: bool | None = None):
         self.step = step
+        self._custom_endpoint = endpoint is not None
+        self._show_os_osd = (not self._custom_endpoint) if show_os_osd is None else show_os_osd
         self._endpoint = endpoint
         if self._endpoint is None:
             self._endpoint = self._init_windows_audio()
+        self.last_volume_percent: int = self.get_level_percent()
+        self.last_volume_dir: str = ""
+
+    @staticmethod
+    def _trigger_windows_volume_key(vk_code: int) -> None:
+        """Gửi phím cứng âm lượng Win32 để hiện khung thanh âm lượng hệ thống của Windows."""
+        if sys.platform != "win32":
+            return
+        try:
+            ctypes.windll.user32.keybd_event(vk_code, 0, 0, 0)
+            ctypes.windll.user32.keybd_event(vk_code, 0, VolumeController.KEYEVENTF_KEYUP, 0)
+        except Exception:
+            pass
 
     @staticmethod
     def _init_windows_audio():
@@ -218,13 +239,34 @@ class VolumeController:
 
         cur = float(self._endpoint.GetMasterVolumeLevelScalar())
         if gesture == "THUMB_UP":
-            new_val = min(1.0, cur + self.step)
-            self._endpoint.SetMasterVolumeLevelScalar(new_val, None)
-            return f"Tang am luong -> {int(round(new_val * 100))}%"
+            if self._show_os_osd:
+                # Đặt trước +3% bằng Pycaw rồi nhấn 1 phím cứng (+2%) -> tổng đúng +5% & hiện OSD Windows
+                pre_val = min(1.0, cur + max(0.0, self.step - 0.02))
+                self._endpoint.SetMasterVolumeLevelScalar(pre_val, None)
+                self._trigger_windows_volume_key(self.VK_VOLUME_UP)
+                pct = self.get_level_percent()
+            else:
+                new_val = min(1.0, cur + self.step)
+                self._endpoint.SetMasterVolumeLevelScalar(new_val, None)
+                pct = int(round(new_val * 100))
+            self.last_volume_percent = pct
+            self.last_volume_dir = "up"
+            return f"Tang am luong -> {pct}%"
+
         if gesture == "THUMB_DOWN":
-            new_val = max(0.0, cur - self.step)
-            self._endpoint.SetMasterVolumeLevelScalar(new_val, None)
-            return f"Giam am luong -> {int(round(new_val * 100))}%"
+            if self._show_os_osd:
+                pre_val = max(0.0, cur - max(0.0, self.step - 0.02))
+                self._endpoint.SetMasterVolumeLevelScalar(pre_val, None)
+                self._trigger_windows_volume_key(self.VK_VOLUME_DOWN)
+                pct = self.get_level_percent()
+            else:
+                new_val = max(0.0, cur - self.step)
+                self._endpoint.SetMasterVolumeLevelScalar(new_val, None)
+                pct = int(round(new_val * 100))
+            self.last_volume_percent = pct
+            self.last_volume_dir = "down"
+            return f"Giam am luong -> {pct}%"
+
         return "Cho thao tac"
 
 
@@ -435,6 +477,7 @@ class UnifiedController:
         self.canvas_ctrl = AirCanvasController(overlay=overlay, screen_size=screen_size)
 
         self.draw_mode: bool = False
+        self.clear_hold_sec: float = config.CLEAR_HOLD_SEC
         self._clear_hold_start: float | None = None
         self._clear_fired: bool = False
         self.clear_progress_text: str | None = None
@@ -497,11 +540,11 @@ class UnifiedController:
                 self._clear_hold_start = now
                 self._clear_fired = False
                 self.clear_progress_ratio = 0.01
-                self.clear_progress_text = f"Xóa nét: 0.0/{config.CLEAR_HOLD_SEC:.1f}s"
+                self.clear_progress_text = f"Xóa nét: 0.0/{self.clear_hold_sec:.1f}s"
                 return "Dang giu 5 ngon de xoa net..."
             held = now - self._clear_hold_start
-            self.clear_progress_ratio = min(1.0, max(0.0, held / config.CLEAR_HOLD_SEC))
-            if not self._clear_fired and held >= config.CLEAR_HOLD_SEC:
+            self.clear_progress_ratio = min(1.0, max(0.0, held / max(0.1, self.clear_hold_sec)))
+            if not self._clear_fired and held >= self.clear_hold_sec:
                 self.canvas_ctrl.clear()
                 self._clear_fired = True
                 self.clear_progress_ratio = 1.0
@@ -511,8 +554,8 @@ class UnifiedController:
                 self.clear_progress_ratio = 1.0
                 self.clear_progress_text = "Đã xóa toàn bộ nét"
                 return "Da xoa toan bo net ve"
-            self.clear_progress_text = f"Xóa nét: {held:.1f}/{config.CLEAR_HOLD_SEC:.1f}s"
-            return f"Giu xoa net ({held:.1f}/{config.CLEAR_HOLD_SEC:.1f}s)"
+            self.clear_progress_text = f"Xóa nét: {held:.1f}/{self.clear_hold_sec:.1f}s"
+            return f"Giu xoa net ({held:.1f}/{self.clear_hold_sec:.1f}s)"
 
         return "Cho thao tac"
 

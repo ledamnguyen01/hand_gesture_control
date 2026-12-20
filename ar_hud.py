@@ -142,7 +142,7 @@ class ARHudOverlay:
                 p8 = (int(landmarks_px[8][0]), int(landmarks_px[8][1]))
                 cv2.circle(frame_bgr, p8, 11, brush_color_bgr, 2, cv2.LINE_AA)
 
-            # Vòng tròn đếm ngược 0.8s ngay quanh lòng bàn tay P9 khi giữ xòe 5 ngón xóa nét
+            # Vòng tròn tiến độ quanh lòng bàn tay P9 khi đang giữ lệnh rời rạc hoặc giữ xòe 5 ngón xóa nét
             if clear_ratio > 0.0:
                 center = (int(landmarks_px[9][0]), int(landmarks_px[9][1]))
                 angle = int(360 * min(1.0, max(0.0, clear_ratio)))
@@ -150,9 +150,10 @@ class ARHudOverlay:
                 cv2.ellipse(
                     frame_bgr, center, (28, 28), -90, 0, angle, (70, 200, 255), 3, cv2.LINE_AA
                 )
+                ring_label = "CLEAR" if gesture == "OPEN_PALM" else "HOLD"
                 cv2.putText(
                     frame_bgr,
-                    f"CLEAR {int(min(1.0, clear_ratio) * 100)}%",
+                    f"{ring_label} {int(min(1.0, clear_ratio) * 100)}%",
                     (center[0] - 32, center[1] - 36),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.42,

@@ -144,34 +144,39 @@ def classify_raw_gesture(features: dict, was_pinching: bool = False) -> str:
 @dataclass
 class StabilizerResult:
     """Kết quả sau khi đi qua lưu đồ kiểm tra khóa & tách luồng (Hình 3.2)."""
-    status: str          # "LOCKED" | "CONTINUOUS" | "TRIGGERED" | "PENDING"
-    gesture: str         # Nhãn cử chỉ hiện tại (hoặc "NONE" / "FIST")
-    should_reset: bool   # True chỉ khi mất tay, bật Pause hoặc khóa Nắm tay (reset EMA & prev_point)
+    status: str            # "LOCKED" | "CONTINUOUS" | "TRIGGERED" | "PENDING"
+    gesture: str           # Nhãn cử chỉ hiện tại (hoặc "NONE" / "FIST")
+    should_reset: bool     # True chỉ khi mất tay, bật Pause hoặc khóa Nắm tay (reset EMA & prev_point)
+    hold_progress: float = 0.0  # Tiến độ giữ lệnh rời rạc [0.0 .. 1.0] để vẽ thanh/vòng đếm ngược
 
 
 class GestureStabilizer:
     """
-    Cài đặt đúng Lưu đồ Hình 3.2:
+    Cài đặt đúng Lưu đồ Hình 3.2 (nâng cấp hỗ trợ giữ theo thời gian hold_sec):
       1. Kiểm tra mất tay / Pause / cử chỉ Nắm tay -> LOCKED + should_reset=True.
       2. Tách nhánh:
          - Thao tác liên tục (continuous_gestures) -> chạy ngay mỗi khung, KHÔNG áp cooldown.
-         - Lệnh rời rạc -> yêu cầu ổn định STABILITY_FRAMES khung liên tiếp + hết cooldown.
-           Khi chưa đạt thì trả về PENDING và KHÔNG reset trạng thái (should_reset=False).
+         - Lệnh rời rạc -> yêu cầu ổn định STABILITY_FRAMES khung liên tiếp + giữ đủ hold_sec giây + hết cooldown.
+           Khi chưa đạt thì trả về PENDING kèm hold_progress [0..1] để hiển thị đếm ngược trên HUD.
     """
 
     def __init__(
         self,
         stability_frames: int = config.STABILITY_FRAMES,
         cooldown_sec: float = config.COOLDOWN_SEC,
+        hold_sec: float = 0.0,
     ):
         self.stability_frames = stability_frames
         self.cooldown_sec = cooldown_sec
+        self.hold_sec = max(0.0, float(hold_sec))
         self._candidate_gesture: str | None = None
+        self._candidate_start: float | None = None
         self._stable_count: int = 0
         self._last_trigger_time: float = 0.0
 
     def reset_counter(self) -> None:
         self._candidate_gesture = None
+        self._candidate_start = None
         self._stable_count = 0
 
     def update(
@@ -194,12 +199,12 @@ class GestureStabilizer:
             self.reset_counter()
             return StabilizerResult(status="LOCKED", gesture="FIST", should_reset=True)
 
-        # Nhánh 3: Thao tác liên tục (ví dụ rê chuột, vẽ Air Canvas) -> không áp cooldown
+        # Nhánh 3: Thao tác liên tục (rê chuột, vẽ, cuộn, xòe 5 ngón) -> không áp cooldown
         if raw_gesture in continuous_gestures:
             self.reset_counter()
             return StabilizerResult(status="CONTINUOUS", gesture=raw_gesture, should_reset=False)
 
-        # Nhánh 4: Lệnh rời rạc -> nếu còn trong thời gian chờ cooldown thì chưa đếm khung mới
+        # Nhánh 4: Lệnh rời rạc -> nếu UNKNOWN hoặc còn trong cooldown thì chưa đếm
         if raw_gesture == "UNKNOWN":
             self.reset_counter()
             return StabilizerResult(status="PENDING", gesture="UNKNOWN", should_reset=False)
@@ -212,13 +217,27 @@ class GestureStabilizer:
             self._stable_count += 1
         else:
             self._candidate_gesture = raw_gesture
+            self._candidate_start = now
             self._stable_count = 1
 
-        # Chưa đủ khung ổn định -> giữ nguyên trạng thái (should_reset=False)
-        if self._stable_count < self.stability_frames:
-            return StabilizerResult(status="PENDING", gesture=raw_gesture, should_reset=False)
+        # Tính tiến độ giữ theo thời gian (nếu hold_sec > 0) hoặc theo số khung ổn định
+        held = now - (self._candidate_start if self._candidate_start is not None else now)
+        if self.hold_sec > 0.0:
+            progress = min(1.0, max(0.0, held / self.hold_sec))
+            ready = (self._stable_count >= self.stability_frames) and (held >= self.hold_sec)
+        else:
+            progress = min(1.0, self._stable_count / max(1, self.stability_frames))
+            ready = self._stable_count >= self.stability_frames
+
+        if not ready:
+            return StabilizerResult(
+                status="PENDING",
+                gesture=raw_gesture,
+                should_reset=False,
+                hold_progress=progress,
+            )
 
         # Đạt cả hai điều kiện -> kích hoạt lệnh rời rạc và đặt lại mốc cooldown
         self._last_trigger_time = now
         self.reset_counter()
-        return StabilizerResult(status="TRIGGERED", gesture=raw_gesture, should_reset=False)
+        return StabilizerResult(status="TRIGGERED", gesture=raw_gesture, should_reset=False, hold_progress=1.0)

@@ -30,11 +30,12 @@ PINCH_RELEASE_THRESHOLD = 0.42 # Ngưỡng nhả chụm (hysteresis): chống nh
 PINCH_FREEZE_THRESHOLD = 0.46  # Vùng sắp chụm: đóng băng tọa độ chuột tránh trượt điểm click
 
 # 5. Tham số tách luồng chống nhiễu (Hình 3.2)
-STABILITY_FRAMES = 4           # Số khung liên tiếp cần giữ ổn định cho lệnh rời rạc (3–5 khung)
+STABILITY_FRAMES = 4           # Số khung liên tiếp tối thiểu khi hold_sec = 0
+HOLD_DURATION_SEC = 1.0        # Thời gian giữ lệnh rời rạc (giây) trước khi kích hoạt (0.4–2.0s)
 PENDING_GRACE_FRAMES = 5       # Số khung đệm bỏ qua nhiễu thoáng qua trước khi xả kéo thả / ngắt nét (~150 ms)
 COOLDOWN_SEC = 0.6             # Thời gian chờ giữa 2 lệnh rời rạc (0.5–0.8 giây)
-ESC_HOLD_SEC = 0.9           # Giữ cử chỉ 3 ngón ~0.8–1.0s trước khi gửi Esc (PowerPoint)
-CLEAR_HOLD_SEC = 0.8         # Giữ xòe 5 ngón ~0.8s để xóa sạch nét vẽ trên màn hình
+ESC_HOLD_SEC = 0.9             # Tham số dự phòng (không dùng trong chế độ thống nhất)
+CLEAR_HOLD_SEC = 1.0           # Giữ xòe 5 ngón ~1.0s để xóa sạch nét vẽ trên màn hình
 DRAG_HOLD_SEC = 0.35         # Giữ chụm > 0.35s để chuyển từ Click sang Kéo thả
 
 # 6. Tham số làm mượt con trỏ chuột (EMA + Dead-zone)

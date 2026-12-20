@@ -164,8 +164,11 @@ class ScreenOverlay:
         action_text: str,
         clear_ratio: float = 0.0,
         draw_mode: bool = False,
+        hold_ratio: float = 0.0,
+        volume_percent: int | None = None,
+        volume_dir: str = "",
     ) -> None:
-        """Cập nhật nội dung thẻ HUD nổi ngoài màn hình (chỉ vẽ lại khi trạng thái đổi)."""
+        """Cập nhật nội dung thẻ HUD nổi ngoài màn hình (hỗ trợ thanh tiến độ giữ lệnh & thanh âm lượng)."""
         if not self._hud_visible:
             return
 
@@ -175,19 +178,43 @@ class ScreenOverlay:
             self._last_topmost_ts = now
             self.bring_to_top()
 
-        ratio_bucket = round(min(1.0, max(0.0, clear_ratio)), 2)
+        active_ratio = max(clear_ratio, hold_ratio)
+        ratio_bucket = round(min(1.0, max(0.0, active_ratio)), 2)
         short_action = action_text[:34] if action_text else ""
-        key = (status, gesture, short_action, ratio_bucket, draw_mode)
+        vol_key = (volume_percent, volume_dir) if (volume_percent is not None and volume_percent >= 0) else None
+        key = (status, gesture, short_action, ratio_bucket, draw_mode, vol_key)
         if key == self._last_hud_key:
             return
         self._last_hud_key = key
 
+        bar_ratio = 0.0
+        bar_color = "#D97706"
+
         if status == "PAUSED":
             color = "#D97706"
             title = "Đang tạm dừng (F9 mở lại)"
+            sub = short_action or "Nhấn F9 để mở lại"
         elif gesture == "FIST":
             color = "#DC2626"
             title = "Nắm tay · Khóa lệnh"
+            sub = short_action or "Đang khóa toàn bộ lệnh"
+        elif vol_key is not None and ratio_bucket == 0.0:
+            # Hiển thị rõ khung thanh âm lượng tăng/giảm (0–100%)
+            color = "#2563EB"
+            arrow = "Tăng" if volume_dir == "up" else "Giảm"
+            title = f"Âm lượng ({arrow}): {volume_percent}%"
+            sub = f"Loa hệ thống Windows · {volume_percent}%"
+            bar_ratio = min(1.0, max(0.0, volume_percent / 100.0))
+            bar_color = "#2563EB"
+        elif ratio_bucket > 0.0 and (status == "PENDING" or clear_ratio > 0.0):
+            # Đang giữ lệnh rời rạc hoặc giữ xòe 5 ngón xóa nét -> hiện thanh tiến độ chạy mượt
+            color = "#D97706"
+            pct = int(ratio_bucket * 100)
+            g_name = GESTURE_LABELS_VN.get(gesture, gesture)
+            title = f"Đang giữ ({pct}%): {g_name}"[:30]
+            sub = "Giữ yên tay để xác nhận lệnh..."
+            bar_ratio = ratio_bucket
+            bar_color = "#D97706"
         elif draw_mode:
             color = "#D97706"
             if gesture == "ONE_FINGER":
@@ -198,30 +225,35 @@ class ScreenOverlay:
                 title = "BÚT VẼ · Xòe 5 ngón xóa nét"
             else:
                 title = "BÚT VẼ · 1 ngón vẽ | 2 ngón nhấc"
+            sub = short_action or "Nhấn F8 để quay về chuột"
         elif gesture == "PINCH":
             color = "#2563EB"
             title = GESTURE_LABELS_VN["PINCH"]
+            sub = short_action or "Click / Kéo thả"
         elif status == "TRIGGERED":
             color = "#2563EB"
             title = GESTURE_LABELS_VN.get(gesture, gesture)
+            sub = short_action or "Đã thực thi lệnh"
         elif status == "CONTINUOUS":
             color = "#16A34A"
             title = GESTURE_LABELS_VN.get(gesture, gesture)
+            sub = short_action or "Đang hoạt động"
         else:
             color = "#94A3B8"
             title = GESTURE_LABELS_VN.get(gesture, "Đang chờ cử chỉ...")
+            sub = short_action or "Nhấn F9 để tạm dừng nhanh"
 
         self.canvas.itemconfigure(self._hud_accent, fill=color)
         self.canvas.itemconfigure(self._hud_dot, fill=color)
         self.canvas.itemconfigure(self._hud_title, text=title)
-        self.canvas.itemconfigure(self._hud_sub, text=short_action or "Nhấn F9 để tạm dừng nhanh")
+        self.canvas.itemconfigure(self._hud_sub, text=sub)
 
-        if ratio_bucket > 0.0:
+        if bar_ratio > 0.0:
             x1, _y1, x2, y2 = self._hud_rect
             bar_w = (x2 - 2) - (x1 + 6)
-            self.canvas.coords(self._hud_bar_fill, x1 + 6, y2 - 5, x1 + 6 + bar_w * ratio_bucket, y2 - 1)
+            self.canvas.coords(self._hud_bar_fill, x1 + 6, y2 - 5, x1 + 6 + bar_w * bar_ratio, y2 - 1)
+            self.canvas.itemconfigure(self._hud_bar_fill, fill=bar_color, state="normal")
             self.canvas.itemconfigure(self._hud_bar_bg, state="normal")
-            self.canvas.itemconfigure(self._hud_bar_fill, state="normal")
         else:
             self.canvas.itemconfigure(self._hud_bar_bg, state="hidden")
             self.canvas.itemconfigure(self._hud_bar_fill, state="hidden")

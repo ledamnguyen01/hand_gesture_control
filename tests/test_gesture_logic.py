@@ -192,6 +192,19 @@ class TestGestureStabilizer(unittest.TestCase):
         r_ok = st.update("TWO_FINGERS", now=1.66)
         self.assertEqual(r_ok.status, "TRIGGERED")
 
+    def test_discrete_hold_duration_progress_and_trigger(self):
+        st = GestureStabilizer(stability_frames=3, cooldown_sec=0.5, hold_sec=1.0)
+        r1 = st.update("THREE_FINGERS", now=10.0)
+        r2 = st.update("THREE_FINGERS", now=10.3)
+        r3 = st.update("THREE_FINGERS", now=10.6)
+        # Dù đã đủ 3 khung nhưng mới giữ 0.6s < 1.0s -> vẫn PENDING và báo hold_progress = 0.6
+        self.assertEqual(r3.status, "PENDING")
+        self.assertAlmostEqual(r3.hold_progress, 0.6, places=2)
+        # Giữ đủ 1.0s -> TRIGGERED
+        r4 = st.update("THREE_FINGERS", now=11.05)
+        self.assertEqual(r4.status, "TRIGGERED")
+        self.assertEqual(r4.hold_progress, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
