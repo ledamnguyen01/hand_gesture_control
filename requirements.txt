@@ -1,9 +1,9 @@
-opencv-python==4.10.0.84
-mediapipe==0.10.21
+opencv-contrib-python==4.10.0.84
+mediapipe>=0.10.14,<0.10.30
 numpy==1.26.4
 protobuf==4.25.3
 pyautogui==0.9.54
 pillow==10.4.0
 pycaw>=20240210
 comtypes>=1.4.0
-customtkinter>=5.2.0
+customtkinter>=5.2.0,<7.0.0

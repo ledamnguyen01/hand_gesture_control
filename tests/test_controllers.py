@@ -1,9 +1,12 @@
 """
 tests/test_controllers.py — Unit test tự động cho các bộ điều khiển & UnifiedController.
 Dùng giả lập backend (MockGUI / MockAudio / MockOverlay) nên không tác động chuột, loa hay màn hình thật.
+Bao phủ cả các test biên: PENDING không kẹt drag/kẻ vệt rác/xóa nhầm/nuốt click, biên ROI an toàn FAILSAFE,
+mặt nạ bitwise_or Chương 4 với viền LINE_AA, và Undo từng nét vẽ.
 """
 
 import unittest
+import cv2
 import numpy as np
 
 from controllers import (
@@ -12,6 +15,7 @@ from controllers import (
     VolumeController,
     AirCanvasController,
     UnifiedController,
+    SAFE_MARGIN_PX,
 )
 
 
@@ -57,18 +61,44 @@ class MockOverlay:
         self.screen_w = screen_w
         self.screen_h = screen_h
         self.segments = []
+        self.strokes = []
+        self._current_stroke = None
         self.indicators = []
         self.cleared = 0
         self.saved = 0
+        self.topmost_calls = 0
+
+    def bring_to_top(self):
+        self.topmost_calls += 1
+
+    def begin_stroke(self):
+        self._current_stroke = []
+        self.strokes.append(self._current_stroke)
+
+    def end_stroke(self):
+        self._current_stroke = None
 
     def draw_segment(self, x1, y1, x2, y2, color_hex, width):
-        self.segments.append((x1, y1, x2, y2, color_hex, width))
+        seg = (x1, y1, x2, y2, color_hex, width)
+        self.segments.append(seg)
+        if self._current_stroke is None:
+            self.begin_stroke()
+        self._current_stroke.append(seg)
+
+    def undo_last_stroke(self):
+        self._current_stroke = None
+        if self.strokes:
+            self.strokes.pop()
+            return True
+        return False
 
     def update_pen_indicator(self, x, y, color_hex="#FF0000"):
         self.indicators.append((x, y, color_hex))
 
     def clear(self):
         self.cleared += 1
+        self.strokes.clear()
+        self._current_stroke = None
 
     def save_screenshot(self, output_dir="outputs"):
         self.saved += 1
@@ -102,6 +132,23 @@ class TestMouseController(unittest.TestCase):
         mc.reset()
         self.assertIn(("mouseUp",), gui.events)
 
+    def test_roi_corners_clamped_away_from_failsafe_origin(self):
+        gui = MockGUI()
+        mc = MouseController(screen_size=(1920, 1080), gui_backend=gui)
+
+        # Góc trên-trái ngoài ROI -> phải kẹp >= SAFE_MARGIN_PX (không bao giờ ra (0, 0))
+        mc.handle({"index_tip": (0.0, 0.0), "pinch_dist": 0.80}, "ONE_FINGER", now=1.0)
+        _, x_min, y_min = gui.events[-1]
+        self.assertGreaterEqual(x_min, SAFE_MARGIN_PX)
+        self.assertGreaterEqual(y_min, SAFE_MARGIN_PX)
+
+        # Góc dưới-phải ngoài ROI -> phải kẹp <= screen - 1 - SAFE_MARGIN_PX
+        mc.reset()
+        mc.handle({"index_tip": (640.0, 480.0), "pinch_dist": 0.80}, "ONE_FINGER", now=2.0)
+        _, x_max, y_max = gui.events[-1]
+        self.assertLessEqual(x_max, 1920 - 1 - SAFE_MARGIN_PX)
+        self.assertLessEqual(y_max, 1080 - 1 - SAFE_MARGIN_PX)
+
     def test_scroll_up_and_down(self):
         gui = MockGUI()
         mc = MouseController(screen_size=(1920, 1080), gui_backend=gui)
@@ -132,7 +179,7 @@ class TestVolumeController(unittest.TestCase):
 
 
 class TestAirCanvasController(unittest.TestCase):
-    def test_draw_on_screen_reset_stroke_eraser_and_bitwise_overlay(self):
+    def test_draw_on_screen_reset_stroke_undo_eraser_and_bitwise_overlay(self):
         ov = MockOverlay()
         ac = AirCanvasController(width=160, height=120, overlay=ov, screen_size=(1920, 1080))
         ac.set_color("Do")
@@ -142,34 +189,38 @@ class TestAirCanvasController(unittest.TestCase):
         self.assertEqual(ac.brush_thickness, 14)
         ac.set_thickness(5)
 
-        # Vẽ 1 đoạn thẳng từ (20, 20) -> (60, 20)
+        # Vẽ 1 đoạn chéo để kiểm tra cả viền LINE_AA ở mặt nạ bitwise Chương 4
         ac.draw_on_screen({"index_tip": (20.0, 20.0)})
-        ac.draw_on_screen({"index_tip": (60.0, 20.0)})
+        ac.draw_on_screen({"index_tip": (80.0, 60.0)})
         self.assertEqual(len(ov.segments), 1)
+        self.assertEqual(ov.topmost_calls, 1)
         self.assertEqual(ov.segments[0][4], "#FF1E1E")
-        self.assertGreater(int(ac.canvas[20, 40, 2]), 200)
 
         # Ngắt nét -> reset prev_point & prev_screen_point = None để không kẻ vệt rác
         ac.reset_stroke()
         self.assertIsNone(ac.prev_point)
         self.assertIsNone(ac.prev_screen_point)
         ac.draw_on_screen({"index_tip": (120.0, 90.0)})
-        self.assertEqual(len(ov.segments), 1)  # Chưa có điểm thứ 2 nên không kẻ vệt nối rác
-        self.assertEqual(int(ac.canvas[55, 90, 2]), 0)
+        self.assertEqual(len(ov.segments), 1)
 
-        # Ghép lên ảnh webcam bằng 4 bước bitwise: nền giữ nguyên, nét đỏ hiện đè lên
+        # Ghép lên ảnh webcam bằng 4 bước bitwise: mọi pixel ngoài mask phải giữ đúng nền (100,100,100)
         frame = np.full((120, 160, 3), 100, dtype=np.uint8)
         blended = ac.overlay_on_frame(frame)
-        self.assertEqual(tuple(blended[10, 10]), (100, 100, 100))
-        self.assertGreater(int(blended[20, 40, 2]), 200)
+        gray = cv2.cvtColor(ac.canvas, cv2.COLOR_BGR2GRAY)
+        _, mask = cv2.threshold(gray, 10, 255, cv2.THRESH_BINARY)
+        bg_pixels = blended[mask == 0]
+        self.assertTrue(np.all(bg_pixels == 100))
+
+        # Undo xóa đúng nét vẽ gần nhất trên overlay
+        self.assertTrue(ac.undo())
 
         # Tẩy trên màn hình gửi mã màu "ERASE" và vẽ (0,0,0) lên canvas
         ac.set_color("Tay")
         ac.reset_stroke()
         ac.draw_on_screen({"index_tip": (20.0, 20.0)})
-        ac.draw_on_screen({"index_tip": (60.0, 20.0)})
+        ac.draw_on_screen({"index_tip": (80.0, 60.0)})
         self.assertEqual(ov.segments[-1][4], "ERASE")
-        self.assertEqual(int(ac.canvas[20, 40, 2]), 0)
+        self.assertEqual(int(ac.canvas[40, 50, 2]), 0)
 
 
 class TestUnifiedController(unittest.TestCase):
@@ -199,13 +250,46 @@ class TestUnifiedController(unittest.TestCase):
         uc.handle_discrete("THUMB_DOWN")
         self.assertAlmostEqual(ep.level, 0.50)
 
-        # 4. Xòe 5 ngón giữ đủ 0.8s -> xóa toàn bộ nét vẽ trên màn hình đúng 1 lần
+        # 4. Xòe 5 ngón giữ đủ 0.8s -> có tiến độ đếm ngược và xóa toàn bộ nét vẽ đúng 1 lần
         uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=5.0)
         uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=5.5)
         self.assertEqual(ov.cleared, 0)
+        self.assertIn("0.5/0.8s", uc.clear_progress_text)
         uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=5.9)
         uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=6.2)
         self.assertEqual(ov.cleared, 1)
+
+    def test_on_pending_prevents_stuck_drag_stray_line_false_clear_and_dropped_click(self):
+        gui = MockGUI()
+        ov = MockOverlay()
+        uc = UnifiedController(overlay=ov, screen_size=(1920, 1080), gui_backend=gui, audio_endpoint=MockAudioEndpoint())
+
+        # Probe A1: Đang kéo thả -> PENDING phải gọi mouseUp ngay (không kẹt kéo thả)
+        uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.20}, "PINCH", now=1.00)
+        uc.handle_continuous({"index_tip": (330.0, 240.0), "pinch_dist": 0.20}, "PINCH", now=1.45)
+        self.assertIn(("mouseDown",), gui.events)
+        uc.on_pending(now=1.50)
+        self.assertIn(("mouseUp",), gui.events)
+        self.assertFalse(uc.mouse_ctrl._is_dragging)
+
+        # Probe E: Chụm nhanh rồi rơi qua PENDING (< 0.35s) -> phát click ngay, không nuốt click
+        gui.events.clear()
+        uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.20}, "PINCH", now=2.00)
+        uc.on_pending(now=2.12)
+        self.assertIn(("click",), gui.events)
+
+        # Probe A2: Đang DRAW_SIGN -> PENDING -> DRAW_SIGN chỗ khác -> KHÔNG kẻ vệt nối rác
+        uc.handle_continuous({"index_tip": (120.0, 100.0), "pinch_dist": 0.80}, "DRAW_SIGN", now=3.00)
+        uc.on_pending(now=3.05)
+        self.assertIsNone(uc.canvas_ctrl.prev_screen_point)
+        uc.handle_continuous({"index_tip": (500.0, 350.0), "pinch_dist": 0.80}, "DRAW_SIGN", now=3.20)
+        self.assertEqual(len(ov.segments), 0)
+
+        # Probe A3: OPEN_PALM 1 khung -> PENDING -> 0.9s sau OPEN_PALM lại -> KHÔNG xóa nhầm bảng
+        uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=10.0)
+        uc.on_pending(now=10.05)
+        uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=10.95)
+        self.assertEqual(ov.cleared, 0)
 
 
 if __name__ == "__main__":

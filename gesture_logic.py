@@ -103,12 +103,13 @@ def classify_raw_gesture(features: dict) -> str:
         return "PINCH"
 
     # 3. Chỉ giơ ngón cái -> phân biệt hướng lên (tăng âm lượng) và hướng xuống (giảm âm lượng)
+    # Nếu ngón cái nằm ngang (neutral) -> trả về UNKNOWN để tránh tự tăng âm lượng ngoài ý muốn
     if fingers == [1, 0, 0, 0, 0]:
         if thumb_dir == "up":
             return "THUMB_UP"
         if thumb_dir == "down":
             return "THUMB_DOWN"
-        return "THUMB_UP"
+        return "UNKNOWN"
 
     # 4. Ký hiệu vẽ (giơ ngón trỏ + ngón út, gập ngón giữa & áp út) -> vẽ trực tiếp lên màn hình
     if fingers[1:] == [1, 0, 0, 1]:

@@ -129,6 +129,16 @@ class TestFeatureAndGesture(unittest.TestCase):
             feats = compute_features(lms)
             self.assertEqual(classify_raw_gesture(feats), expected, f"Failed for {expected}: {feats}")
 
+    def test_neutral_horizontal_thumb_returns_unknown(self):
+        lms = make_synthetic_hand((1, 0, 0, 0, 0), thumb_dir="up")
+        # Đặt đầu ngón cái P4 ngang bằng khớp P2 -> thumb_dir == "neutral" -> không được tự tăng âm lượng
+        p2x, p2y = lms[2]
+        lms[3] = (p2x - 25.0, p2y)
+        lms[4] = (p2x - 52.0, p2y + 2.0)
+        feats = compute_features(lms)
+        self.assertEqual(feats["thumb_dir"], "neutral")
+        self.assertEqual(classify_raw_gesture(feats), "UNKNOWN")
+
 
 class TestGestureStabilizer(unittest.TestCase):
     def test_fist_and_pause_lock_and_reset(self):

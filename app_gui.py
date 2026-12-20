@@ -5,12 +5,13 @@ Phụ trách: Nguyễn Võ Mạnh Tiến.
 
 Tính năng nổi bật:
   - Giao diện Light Mode (Daylight Studio): nền #F6F7F9, thẻ trắng #FFFFFF, 1 màu nhấn Cobalt #2563EB.
-  - Không cần chuyển chế độ thủ công (UnifiedController: 1 cử chỉ = 1 lệnh).
-  - Bảng cử chỉ tự động highlight cử chỉ đang nhận diện theo thời gian thực.
-  - Chọn màu bút trực quan bằng 4 chấm tròn, kéo chỉnh độ dày nét (2–14 px), Tẩy / Xóa nét / Lưu màn hình.
-  - Chế độ Thu gọn khi trình chiếu (Mini Floating Bar luôn nổi trên góc màn hình PowerPoint).
+  - Không cần chuyển chế độ thủ công (UnifiedController: 1 cử chỉ = 1 lệnh, xử lý sạch nhánh PENDING).
+  - Tối ưu hiển thị khung webcam bằng tk.Label + ImageTk.PhotoImage + hẹn giờ bù độ trễ (~28–30 FPS).
+  - Bảng cử chỉ tự động highlight cử chỉ đang nhận diện; 4 chấm màu, Tẩy (toggle), Hoàn tác (Undo), Xóa nét, Lưu màn hình.
+  - Mini Floating Bar luôn nổi trên PowerPoint với cờ Win32 WS_EX_NOACTIVATE (không cướp focus PowerPoint) + phím tắt toàn cục F9.
 """
 
+import ctypes
 import sys
 import threading
 import time
@@ -19,7 +20,8 @@ from tkinter import messagebox
 
 import cv2
 import customtkinter as ctk
-from PIL import Image
+import pyautogui
+from PIL import Image, ImageTk
 
 import config
 from preprocess import preprocess_pipeline
@@ -30,6 +32,11 @@ from controllers import UnifiedController
 
 # Bắt buộc Light Mode toàn ứng dụng theo đặc tả DESIGN.md
 ctk.set_appearance_mode("light")
+
+# Cờ Win32 giúp Mini Floating Bar không cướp focus bàn phím của PowerPoint khi bấm đổi màu
+GWL_EXSTYLE = -20
+WS_EX_NOACTIVATE = 0x08000000
+VK_F9 = 0x78
 
 # Bảng màu Light Mode (Daylight Studio — Single Accent Cobalt)
 PALETTE = {
@@ -92,7 +99,7 @@ class HandGestureApp:
         self.root = root
         self.root.title("Nhóm 12 — Hệ thống Điều khiển Máy tính bằng Cử chỉ Bàn tay")
         self.root.configure(fg_color=PALETTE["bg"])
-        self.root.resizable(False, False)
+        self.root.resizable(True, True)
 
         # Lớp phủ vẽ toàn màn hình trong suốt (xuyên chuột) & các module xử lý lõi
         self.overlay = ScreenOverlay(self.root)
@@ -106,16 +113,19 @@ class HandGestureApp:
         self.camera_opening = False
         self._closing = False
         self._after_id: str | None = None
+        self._hotkey_after_id: str | None = None
+        self._f9_was_down = False
         self._read_fail_count = 0
         self.is_paused = False
         self.is_mini_mode = False
         self.last_frame_bgr = None
-        self._current_ctk_img = None
+        self._current_photo = None
         self.prev_time = time.perf_counter()
 
         # Cache trạng thái UI để tránh gọi .configure() thừa trên mỗi khung hình
         self._last_highlight_key: str | None = None
         self._last_badge_key: tuple | None = None
+        self._current_badge_args: tuple[str, str, str | None] = ("OFF", "Camera tắt", None)
 
         # Biến giao diện & tham chiếu widget
         self.prep_var = tk.StringVar(value="Mặc định (Ảnh gốc)")
@@ -127,14 +137,19 @@ class HandGestureApp:
 
         # Cửa sổ thanh nổi Mini Floating Bar (khởi tạo khi bấm Thu gọn)
         self.mini_win: tk.Toplevel | None = None
+        self.mini_btn_eraser: ctk.CTkButton | None = None
         self._drag_offset = (0, 0)
 
         self._build_ui()
         self._select_brush("Do")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
+        # Bắt đầu theo dõi phím tắt khẩn cấp toàn cục F9 (hoạt động cả khi PowerPoint Full-Screen)
+        if sys.platform == "win32":
+            self._poll_global_hotkey()
+
     # ------------------------------------------------------------------
-    # XÂY DỰNG GIAO DIỆN CHÍNH (FULL LIGHT MODE)
+    # XÂY DỰNG GIAO DIỆN CHÍNH (FULL LIGHT MODE — GỌN CHO 125% & 150% DPI)
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         # 1) Thanh tiêu đề trên cùng
@@ -148,7 +163,7 @@ class HandGestureApp:
         top_bar.pack(fill="x", side="top")
 
         top_inner = ctk.CTkFrame(top_bar, fg_color="transparent")
-        top_inner.pack(fill="x", padx=14, pady=8)
+        top_inner.pack(fill="x", padx=12, pady=6)
 
         title_left = ctk.CTkFrame(top_inner, fg_color="transparent")
         title_left.pack(side="left")
@@ -160,7 +175,7 @@ class HandGestureApp:
         ctk.CTkLabel(
             title_left,
             text="Nhóm 12 — Điều khiển Máy tính bằng Cử chỉ Bàn tay",
-            font=("Segoe UI", 14, "bold"),
+            font=("Segoe UI", 13, "bold"),
             text_color=PALETTE["ink"],
         ).pack(side="left")
 
@@ -171,17 +186,17 @@ class HandGestureApp:
             text_color=PALETTE["accent_hover"],
             fg_color=PALETTE["accent_tint"],
             corner_radius=999,
-            padx=10,
+            padx=9,
             pady=2,
-        ).pack(side="left", padx=(10, 0))
+        ).pack(side="left", padx=(8, 0))
 
         self.btn_mini = ctk.CTkButton(
             top_inner,
             text="Thu gọn trình chiếu",
-            width=142,
-            height=30,
+            width=138,
+            height=28,
             corner_radius=8,
-            font=("Segoe UI", 12, "bold"),
+            font=("Segoe UI", 11, "bold"),
             fg_color=PALETTE["soft"],
             hover_color=PALETTE["soft_hover"],
             text_color=PALETTE["ink"],
@@ -193,7 +208,7 @@ class HandGestureApp:
 
         # 2) Khung nội dung chính 2 cột
         body = ctk.CTkFrame(self.root, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=12, pady=10)
+        body.pack(fill="both", expand=True, padx=10, pady=8)
 
         # --- CỘT TRÁI: Card Webcam 640x480 ---
         cam_card = ctk.CTkFrame(
@@ -203,10 +218,10 @@ class HandGestureApp:
             border_width=1,
             border_color=PALETTE["border"],
         )
-        cam_card.grid(row=0, column=0, padx=(0, 12), sticky="n")
+        cam_card.grid(row=0, column=0, padx=(0, 10), sticky="n")
 
         cam_head = ctk.CTkFrame(cam_card, fg_color="transparent")
-        cam_head.pack(fill="x", padx=12, pady=(10, 8))
+        cam_head.pack(fill="x", padx=10, pady=(8, 6))
 
         cam_head_left = ctk.CTkFrame(cam_head, fg_color="transparent")
         cam_head_left.pack(side="left")
@@ -241,7 +256,7 @@ class HandGestureApp:
             fg_color=PALETTE["soft"],
             corner_radius=999,
             padx=10,
-            pady=3,
+            pady=2,
         )
         self.badge_state.pack(side="left", padx=(0, 6))
 
@@ -253,11 +268,11 @@ class HandGestureApp:
             fg_color=PALETTE["soft"],
             corner_radius=6,
             padx=8,
-            pady=3,
+            pady=2,
         )
         self.fps_label.pack(side="left")
 
-        # Khung video 640x480
+        # Khung video 640x480 dùng tk.Label + ImageTk.PhotoImage (nhanh gấp ~4x CTkImage ở 125-150% DPI)
         video_wrap = ctk.CTkFrame(
             cam_card,
             width=config.FRAME_WIDTH + 4,
@@ -267,18 +282,18 @@ class HandGestureApp:
             border_width=1,
             border_color=PALETTE["border_strong"],
         )
-        video_wrap.pack(padx=12, pady=(0, 12))
+        video_wrap.pack(padx=10, pady=(0, 10))
         video_wrap.pack_propagate(False)
 
-        self.video_label = ctk.CTkLabel(
+        self.video_label = tk.Label(
             video_wrap,
             text="Camera đang tắt\nNhấn 'Bật Camera' ở bảng bên phải để khởi chạy",
-            width=config.FRAME_WIDTH,
-            height=config.FRAME_HEIGHT,
-            font=("Segoe UI", 13),
-            text_color=PALETTE["muted"],
-            fg_color=PALETTE["soft"],
-            corner_radius=8,
+            bg=PALETTE["soft"],
+            fg=PALETTE["muted"],
+            font=("Segoe UI", 10),
+            justify="center",
+            bd=0,
+            highlightthickness=0,
         )
         self.video_label.pack(expand=True, fill="both", padx=2, pady=2)
 
@@ -288,15 +303,15 @@ class HandGestureApp:
         ctrl_col.grid_propagate(False)
 
         # Card 1: Điều khiển hệ thống
-        op_card = self._make_card(ctrl_col, "1. Điều khiển hệ thống")
+        op_card = self._make_card(ctrl_col, "1. Điều khiển hệ thống", bottom_pad=6)
         op_row = ctk.CTkFrame(op_card, fg_color="transparent")
-        op_row.pack(fill="x", padx=10, pady=(0, 10))
+        op_row.pack(fill="x", padx=9, pady=(0, 8))
         op_row.grid_columnconfigure((0, 1), weight=1)
 
         self.btn_cam = ctk.CTkButton(
             op_row,
             text="Bật Camera",
-            height=34,
+            height=32,
             corner_radius=8,
             font=("Segoe UI", 12, "bold"),
             fg_color=PALETTE["accent"],
@@ -308,8 +323,8 @@ class HandGestureApp:
 
         self.btn_pause = ctk.CTkButton(
             op_row,
-            text="Tạm dừng",
-            height=34,
+            text="Tạm dừng (F9)",
+            height=32,
             corner_radius=8,
             font=("Segoe UI", 12, "bold"),
             fg_color=PALETTE["soft"],
@@ -322,15 +337,15 @@ class HandGestureApp:
         self.btn_pause.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
         # Card 2: Cải thiện hình ảnh Camera (ứng dụng tiền xử lý Chương 2)
-        prep_card = self._make_card(ctrl_col, "2. Cải thiện hình ảnh Camera")
+        prep_card = self._make_card(ctrl_col, "2. Cải thiện hình ảnh Camera", bottom_pad=6)
         self.prep_menu = ctk.CTkOptionMenu(
             prep_card,
             variable=self.prep_var,
             values=list(PREPROCESS_OPTIONS.keys()),
-            height=32,
+            height=30,
             corner_radius=8,
-            font=("Segoe UI", 12),
-            dropdown_font=("Segoe UI", 12),
+            font=("Segoe UI", 11),
+            dropdown_font=("Segoe UI", 11),
             fg_color="#F8FAFC",
             button_color=PALETTE["soft_hover"],
             button_hover_color=PALETTE["border_strong"],
@@ -340,7 +355,7 @@ class HandGestureApp:
             dropdown_hover_color=PALETTE["accent_tint"],
             command=lambda val: self._set_action_msg(f"Chế độ ảnh camera: {val}"),
         )
-        self.prep_menu.pack(fill="x", padx=10, pady=(0, 10))
+        self.prep_menu.pack(fill="x", padx=9, pady=(0, 8))
 
         # Card 3: Bút vẽ lên màn hình
         brush_card = ctk.CTkFrame(
@@ -350,10 +365,10 @@ class HandGestureApp:
             border_width=1,
             border_color=PALETTE["border"],
         )
-        brush_card.pack(fill="x", pady=(0, 8))
+        brush_card.pack(fill="x", pady=(0, 6))
 
         brush_head = ctk.CTkFrame(brush_card, fg_color="transparent")
-        brush_head.pack(fill="x", padx=10, pady=(8, 6))
+        brush_head.pack(fill="x", padx=9, pady=(6, 4))
         ctk.CTkLabel(
             brush_head, text="3. Bút vẽ lên màn hình", font=("Segoe UI", 12, "bold"), text_color=PALETTE["ink"]
         ).pack(side="left")
@@ -363,15 +378,15 @@ class HandGestureApp:
         self.brush_label.pack(side="right")
 
         swatch_row = ctk.CTkFrame(brush_card, fg_color="transparent")
-        swatch_row.pack(fill="x", padx=10, pady=(0, 8))
+        swatch_row.pack(fill="x", padx=9, pady=(0, 6))
 
         for cname, _label_vn, hex_col, hover_col in BRUSH_SWATCHES:
             btn = ctk.CTkButton(
                 swatch_row,
                 text="",
-                width=28,
-                height=28,
-                corner_radius=14,
+                width=26,
+                height=26,
+                corner_radius=13,
                 fg_color=hex_col,
                 hover_color=hover_col,
                 border_width=0,
@@ -384,10 +399,10 @@ class HandGestureApp:
         self.btn_eraser = ctk.CTkButton(
             swatch_row,
             text="Tẩy",
-            width=64,
-            height=28,
+            width=74,
+            height=26,
             corner_radius=8,
-            font=("Segoe UI", 12, "bold"),
+            font=("Segoe UI", 11, "bold"),
             fg_color=PALETTE["soft"],
             hover_color=PALETTE["soft_hover"],
             text_color=PALETTE["ink"],
@@ -400,7 +415,7 @@ class HandGestureApp:
 
         # Thanh kéo chỉnh độ dày nét bút (2–14 px)
         slider_head = ctk.CTkFrame(brush_card, fg_color="transparent")
-        slider_head.pack(fill="x", padx=10)
+        slider_head.pack(fill="x", padx=9)
         ctk.CTkLabel(
             slider_head, text="Độ dày nét bút", font=("Segoe UI", 11), text_color=PALETTE["muted"]
         ).pack(side="left")
@@ -414,7 +429,7 @@ class HandGestureApp:
             from_=2,
             to=14,
             number_of_steps=12,
-            height=16,
+            height=14,
             progress_color=PALETTE["accent"],
             button_color=PALETTE["accent"],
             button_hover_color=PALETTE["accent_hover"],
@@ -422,56 +437,70 @@ class HandGestureApp:
             command=self._on_thickness_change,
         )
         self.size_slider.set(self.unified_ctrl.canvas_ctrl.brush_thickness)
-        self.size_slider.pack(fill="x", padx=10, pady=(2, 8))
+        self.size_slider.pack(fill="x", padx=9, pady=(2, 6))
 
         tool_row = ctk.CTkFrame(brush_card, fg_color="transparent")
-        tool_row.pack(fill="x", padx=10, pady=(0, 10))
-        tool_row.grid_columnconfigure((0, 1), weight=1)
+        tool_row.pack(fill="x", padx=9, pady=(0, 8))
+        tool_row.grid_columnconfigure((0, 1, 2), weight=1)
+
+        ctk.CTkButton(
+            tool_row,
+            text="Hoàn tác",
+            height=28,
+            corner_radius=8,
+            font=("Segoe UI", 11),
+            fg_color="#F8FAFC",
+            hover_color=PALETTE["soft_hover"],
+            text_color=PALETTE["ink"],
+            border_width=1,
+            border_color=PALETTE["border_strong"],
+            command=self._undo_stroke,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 3))
 
         ctk.CTkButton(
             tool_row,
             text="Xóa nét",
-            height=30,
+            height=28,
             corner_radius=8,
-            font=("Segoe UI", 12),
+            font=("Segoe UI", 11),
             fg_color="#F8FAFC",
             hover_color=PALETTE["soft_hover"],
             text_color=PALETTE["ink"],
             border_width=1,
             border_color=PALETTE["border_strong"],
             command=self._clear_strokes,
-        ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        ).grid(row=0, column=1, sticky="ew", padx=3)
 
         ctk.CTkButton(
             tool_row,
-            text="Lưu màn hình",
-            height=30,
+            text="Lưu ảnh",
+            height=28,
             corner_radius=8,
-            font=("Segoe UI", 12, "bold"),
+            font=("Segoe UI", 11, "bold"),
             fg_color=PALETTE["accent_tint"],
             hover_color="#DBEAFE",
             text_color=PALETTE["accent_hover"],
             border_width=1,
             border_color=PALETTE["accent_border"],
             command=self._save_screen,
-        ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        ).grid(row=0, column=2, sticky="ew", padx=(3, 0))
 
         # Card 4: Bảng cử chỉ thống nhất (tự highlight live)
         hint_card = self._make_card(ctrl_col, "4. Bảng cử chỉ thống nhất", bottom_pad=0)
         list_wrap = ctk.CTkFrame(hint_card, fg_color="transparent")
-        list_wrap.pack(fill="x", padx=8, pady=(0, 8))
+        list_wrap.pack(fill="x", padx=7, pady=(0, 6))
 
         for key, left_txt, right_txt in GESTURE_ROWS:
-            row_fr = ctk.CTkFrame(list_wrap, fg_color="transparent", corner_radius=6, height=22)
+            row_fr = ctk.CTkFrame(list_wrap, fg_color="transparent", corner_radius=6, height=20)
             row_fr.pack(fill="x", pady=1)
             lbl_l = ctk.CTkLabel(
                 row_fr, text=left_txt, font=("Segoe UI", 11, "bold"), text_color=PALETTE["ink"]
             )
-            lbl_l.pack(side="left", padx=(6, 0), pady=1)
+            lbl_l.pack(side="left", padx=(6, 0), pady=0)
             lbl_r = ctk.CTkLabel(
                 row_fr, text=right_txt, font=("Segoe UI", 11), text_color=PALETTE["muted"]
             )
-            lbl_r.pack(side="right", padx=(0, 6), pady=1)
+            lbl_r.pack(side="right", padx=(0, 6), pady=0)
             self.gesture_row_widgets[key] = (row_fr, lbl_l, lbl_r)
 
         # 3) Thanh trạng thái đáy cửa sổ
@@ -485,7 +514,7 @@ class HandGestureApp:
         bottom_bar.pack(fill="x", side="bottom")
 
         bot_inner = ctk.CTkFrame(bottom_bar, fg_color="transparent")
-        bot_inner.pack(fill="x", padx=14, pady=6)
+        bot_inner.pack(fill="x", padx=12, pady=5)
 
         ctk.CTkLabel(
             bot_inner, text="Hành động:", font=("Segoe UI", 11, "bold"), text_color=PALETTE["ink"]
@@ -501,12 +530,12 @@ class HandGestureApp:
 
         ctk.CTkLabel(
             bot_inner,
-            text="ScreenOverlay: Sẵn sàng (Click-through)",
-            font=("Consolas", 11),
+            text="Phím F9: Tạm dừng nhanh · ScreenOverlay: Click-through",
+            font=("Consolas", 10),
             text_color=PALETTE["muted"],
         ).pack(side="right")
 
-    def _make_card(self, parent, title: str, bottom_pad: int = 8) -> ctk.CTkFrame:
+    def _make_card(self, parent, title: str, bottom_pad: int = 6) -> ctk.CTkFrame:
         card = ctk.CTkFrame(
             parent,
             fg_color=PALETTE["card"],
@@ -517,12 +546,41 @@ class HandGestureApp:
         card.pack(fill="x", pady=(0, bottom_pad))
         ctk.CTkLabel(
             card, text=title, font=("Segoe UI", 12, "bold"), text_color=PALETTE["ink"]
-        ).pack(anchor="w", padx=10, pady=(8, 6))
+        ).pack(anchor="w", padx=9, pady=(6, 4))
         return card
 
     # ------------------------------------------------------------------
-    # CHẾ ĐỘ THU GỌN KHI TRÌNH CHIẾU (MINI FLOATING BAR)
+    # PHÍM TẮT KHẨN CẤP TOÀN CỤC (F9 — HOẠT ĐỘNG CẢ KHI POWERPOINT FULL-SCREEN)
     # ------------------------------------------------------------------
+    def _poll_global_hotkey(self) -> None:
+        if self._closing:
+            return
+        try:
+            is_down = bool(ctypes.windll.user32.GetAsyncKeyState(VK_F9) & 0x8000)
+            if is_down and not self._f9_was_down:
+                self._toggle_pause()
+            self._f9_was_down = is_down
+        except Exception:
+            pass
+        self._hotkey_after_id = self.root.after(80, self._poll_global_hotkey)
+
+    # ------------------------------------------------------------------
+    # CHẾ ĐỘ THU GỌN KHI TRÌNH CHIẾU (MINI FLOATING BAR — KHÔNG CƯỚP FOCUS)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _apply_noactivate(win: tk.Toplevel) -> None:
+        """Gắn cờ Win32 WS_EX_NOACTIVATE để bấm nút trên Mini Bar không làm PowerPoint mất focus."""
+        if sys.platform != "win32":
+            return
+        try:
+            hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+            if hwnd == 0:
+                hwnd = win.winfo_id()
+            style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE)
+        except Exception:
+            pass
+
     def _ensure_mini_bar(self) -> None:
         if self.mini_win is not None and self.mini_win.winfo_exists():
             return
@@ -531,6 +589,8 @@ class HandGestureApp:
         win.overrideredirect(True)
         win.attributes("-topmost", True)
         win.configure(bg=PALETTE["border_strong"])
+        # Chống Zombie Window: nếu bấm Alt+F4 khi thanh Mini mở thì quay về cửa sổ chính
+        win.protocol("WM_DELETE_WINDOW", self._exit_mini_mode)
 
         bar = ctk.CTkFrame(
             win,
@@ -578,9 +638,25 @@ class HandGestureApp:
             b.pack(side="left", padx=3)
             self.mini_swatch_buttons[cname] = b
 
+        self.mini_btn_eraser = ctk.CTkButton(
+            inner,
+            text="Tẩy",
+            width=56,
+            height=26,
+            corner_radius=8,
+            font=("Segoe UI", 11, "bold"),
+            fg_color=PALETTE["soft"],
+            hover_color=PALETTE["soft_hover"],
+            text_color=PALETTE["ink"],
+            border_width=1,
+            border_color=PALETTE["border_strong"],
+            command=self._toggle_eraser,
+        )
+        self.mini_btn_eraser.pack(side="left", padx=(6, 3))
+
         ctk.CTkButton(
             inner,
-            text="Xóa nét",
+            text="Hoàn tác",
             width=68,
             height=26,
             corner_radius=8,
@@ -588,8 +664,21 @@ class HandGestureApp:
             fg_color=PALETTE["soft"],
             hover_color=PALETTE["soft_hover"],
             text_color=PALETTE["ink"],
+            command=self._undo_stroke,
+        ).pack(side="left", padx=3)
+
+        ctk.CTkButton(
+            inner,
+            text="Xóa nét",
+            width=64,
+            height=26,
+            corner_radius=8,
+            font=("Segoe UI", 11, "bold"),
+            fg_color=PALETTE["soft"],
+            hover_color=PALETTE["soft_hover"],
+            text_color=PALETTE["ink"],
             command=self._clear_strokes,
-        ).pack(side="left", padx=(8, 4))
+        ).pack(side="left", padx=3)
 
         self.mini_btn_pause = ctk.CTkButton(
             inner,
@@ -603,12 +692,12 @@ class HandGestureApp:
             text_color=PALETTE["ink"],
             command=self._toggle_pause,
         )
-        self.mini_btn_pause.pack(side="left", padx=4)
+        self.mini_btn_pause.pack(side="left", padx=3)
 
         ctk.CTkButton(
             inner,
             text="Mở rộng",
-            width=74,
+            width=72,
             height=26,
             corner_radius=8,
             font=("Segoe UI", 11, "bold"),
@@ -622,12 +711,18 @@ class HandGestureApp:
         self._sync_swatch_visuals()
         self._sync_pause_visuals()
 
-        # Canh giữa mép trên màn hình để không che slide PowerPoint
+        # Đồng bộ ngay trạng thái badge hiện tại lên Mini Bar (tránh lệch PAUSED vs OFF)
+        self._last_badge_key = None
+        st, gs, custom = self._current_badge_args
+        self._update_status_badge(st, gs, custom_text=custom)
+
+        # Canh giữa mép trên màn hình để không che slide PowerPoint & gắn WS_EX_NOACTIVATE
         win.update_idletasks()
+        self._apply_noactivate(win)
         bar_w = win.winfo_reqwidth()
         screen_w = self.root.winfo_screenwidth()
         pos_x = max(20, (screen_w - bar_w) // 2)
-        win.geometry(f"+{pos_x}+14")
+        win.geometry(f"+{pos_x}+12")
 
     def _start_drag_mini(self, event) -> None:
         if self.mini_win is not None:
@@ -646,6 +741,7 @@ class HandGestureApp:
         if self.mini_win is not None:
             self.mini_win.deiconify()
             self.mini_win.lift()
+            self._apply_noactivate(self.mini_win)
 
     def _exit_mini_mode(self) -> None:
         self.is_mini_mode = False
@@ -661,24 +757,61 @@ class HandGestureApp:
         self.action_label.configure(text=msg)
 
     def _sync_swatch_visuals(self) -> None:
+        is_erasing = self.selected_brush == "Tay"
         for cname, btn in self.swatch_buttons.items():
             if cname == "Tay":
-                if self.selected_brush == "Tay":
-                    btn.configure(border_width=2, border_color=PALETTE["ink"], fg_color=PALETTE["soft_hover"])
+                if is_erasing:
+                    btn.configure(
+                        text="Đang tẩy",
+                        border_width=2,
+                        border_color=PALETTE["ink"],
+                        fg_color=PALETTE["amber_tint"],
+                        text_color=PALETTE["amber_text"],
+                    )
                 else:
-                    btn.configure(border_width=1, border_color=PALETTE["border_strong"], fg_color=PALETTE["soft"])
+                    btn.configure(
+                        text="Tẩy",
+                        border_width=1,
+                        border_color=PALETTE["border_strong"],
+                        fg_color=PALETTE["soft"],
+                        text_color=PALETTE["ink"],
+                    )
             else:
                 btn.configure(border_width=3 if self.selected_brush == cname else 0)
 
         for cname, btn in self.mini_swatch_buttons.items():
             btn.configure(border_width=2 if self.selected_brush == cname else 0)
 
+        if self.mini_btn_eraser is not None and self.mini_win is not None and self.mini_win.winfo_exists():
+            if is_erasing:
+                self.mini_btn_eraser.configure(
+                    text="Đang tẩy",
+                    border_width=2,
+                    border_color=PALETTE["ink"],
+                    fg_color=PALETTE["amber_tint"],
+                    text_color=PALETTE["amber_text"],
+                )
+            else:
+                self.mini_btn_eraser.configure(
+                    text="Tẩy",
+                    border_width=1,
+                    border_color=PALETTE["border_strong"],
+                    fg_color=PALETTE["soft"],
+                    text_color=PALETTE["ink"],
+                )
+
     def _select_brush(self, name: str) -> None:
         if name != "Tay":
             self._last_brush_color = name
         self.selected_brush = name
         self.unified_ctrl.canvas_ctrl.set_color(name)
-        label_map = {"Do": "Màu: Đỏ", "Xanh duong": "Màu: Xanh dương", "Xanh la": "Màu: Xanh lá", "Vang": "Màu: Vàng", "Tay": "Công cụ: Tẩy"}
+        label_map = {
+            "Do": "Màu: Đỏ",
+            "Xanh duong": "Màu: Xanh dương",
+            "Xanh la": "Màu: Xanh lá",
+            "Vang": "Màu: Vàng",
+            "Tay": "Công cụ: Tẩy",
+        }
         self.brush_label.configure(text=label_map.get(name, name))
         self._sync_swatch_visuals()
         self._set_action_msg(f"Đã chọn bút vẽ: {label_map.get(name, name)}")
@@ -694,19 +827,24 @@ class HandGestureApp:
         self.unified_ctrl.canvas_ctrl.set_thickness(px)
         self.size_label.configure(text=f"{px} px")
 
+    def _undo_stroke(self) -> None:
+        if self.unified_ctrl.canvas_ctrl.undo():
+            self._set_action_msg("Đã hoàn tác nét vẽ gần nhất")
+        else:
+            self._set_action_msg("Không có nét vẽ nào để hoàn tác")
+
     def _clear_strokes(self) -> None:
         self.unified_ctrl.canvas_ctrl.clear()
         self._set_action_msg("Đã xóa toàn bộ nét vẽ trên màn hình")
 
     def _save_screen(self) -> None:
         out = self.unified_ctrl.canvas_ctrl.save_image(self.last_frame_bgr)
-        self._set_action_msg(f"Đã lưu màn hình: {out}")
-        messagebox.showinfo("Lưu ảnh màn hình", f"Đã lưu ảnh chụp màn hình kèm nét vẽ tại:\n{out}")
+        self._set_action_msg(f"Đã lưu ảnh màn hình: {out}")
 
     def _sync_pause_visuals(self) -> None:
         if self.is_paused:
             self.btn_pause.configure(
-                text="Tiếp tục",
+                text="Tiếp tục (F9)",
                 fg_color=PALETTE["amber_tint"],
                 hover_color="#FEF3C7",
                 text_color=PALETTE["amber_text"],
@@ -720,7 +858,7 @@ class HandGestureApp:
                 )
         else:
             self.btn_pause.configure(
-                text="Tạm dừng",
+                text="Tạm dừng (F9)",
                 fg_color=PALETTE["soft"],
                 hover_color=PALETTE["soft_hover"],
                 text_color=PALETTE["ink"],
@@ -739,7 +877,7 @@ class HandGestureApp:
         if self.is_paused:
             self.unified_ctrl.reset()
             self._update_status_badge("PAUSED", "Tạm dừng")
-            self._set_action_msg("Đang tạm dừng toàn bộ lệnh điều khiển")
+            self._set_action_msg("Đang tạm dừng toàn bộ lệnh điều khiển (F9 để mở lại)")
         else:
             if not self.camera_running:
                 self._update_status_badge("OFF", "Camera tắt")
@@ -754,7 +892,7 @@ class HandGestureApp:
             self._start_camera()
 
     def _start_camera(self) -> None:
-        """Mở webcam trên luồng nền (daemon thread) + CAP_DSHOW để không bao giờ treo giao diện khi camera bận."""
+        """Mở webcam trên luồng nền (daemon thread) + fallback DSHOW/MSMF để không bao giờ treo giao diện."""
         if self.camera_opening or self.camera_running:
             return
         self.camera_opening = True
@@ -795,7 +933,8 @@ class HandGestureApp:
 
         def _open_worker():
             cap = None
-            backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF, None] if sys.platform == "win32" else [None]
+            # Trên Windows chỉ thử CAP_DSHOW rồi fallback CAP_MSMF (bỏ None trùng lặp để báo lỗi bận nhanh hơn)
+            backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF] if sys.platform == "win32" else [None]
             for idx, backend in enumerate(backends):
                 if self._closing:
                     break
@@ -853,12 +992,9 @@ class HandGestureApp:
         self._update_frame()
 
     def _clear_video_image(self, text: str) -> None:
-        """Xóa hẳn ảnh trên cả CTkLabel lẫn tkinter.Label bên trong (tránh giữ pyimage cũ)."""
-        self.video_label.configure(image=None, text=text)
-        try:
-            self.video_label._label.configure(image="")
-        except Exception:
-            pass
+        """Xóa hẳn ảnh cũ trên tk.Label hiển thị webcam."""
+        self._current_photo = None
+        self.video_label.configure(image="", text=text)
 
     def _stop_camera(self, reason: str | None = None) -> None:
         self.camera_running = False
@@ -881,7 +1017,6 @@ class HandGestureApp:
             fg_color=PALETTE["accent"],
             hover_color=PALETTE["accent_hover"],
         )
-        self._current_ctk_img = None
         self._clear_video_image(
             reason or "Camera đã tắt\nNhấn 'Bật Camera' ở bảng bên phải để khởi chạy"
         )
@@ -890,20 +1025,23 @@ class HandGestureApp:
         self.fps_label.configure(text="0.0 FPS · 0.0 ms")
         self._set_action_msg(reason or "Camera đã tắt")
 
-    def _update_status_badge(self, status: str, gesture: str) -> None:
-        key = (status, gesture)
+    def _update_status_badge(self, status: str, gesture: str, custom_text: str | None = None) -> None:
+        self._current_badge_args = (status, gesture, custom_text)
+        key = (status, gesture, custom_text)
         if key == self._last_badge_key:
             return
         self._last_badge_key = key
 
         if status == "OFF":
-            dot, bg, fg, txt = PALETTE["muted"], PALETTE["soft"], PALETTE["muted"], "OFF · Camera tắt"
+            dot, bg, fg, txt = PALETTE["muted"], PALETTE["soft"], PALETTE["muted"], f"OFF · {gesture}"
         elif status == "PAUSED" or self.is_paused:
             dot, bg, fg, txt = PALETTE["amber"], PALETTE["amber_tint"], PALETTE["amber_text"], "PAUSED · Tạm dừng"
         elif gesture == "FIST":
             dot, bg, fg, txt = PALETTE["red"], PALETTE["red_tint"], PALETTE["red"], "LOCKED · Nắm tay"
         elif gesture == "DRAW_SIGN":
             dot, bg, fg, txt = PALETTE["amber"], PALETTE["amber_tint"], PALETTE["amber_text"], "DRAWING · Đang vẽ"
+        elif custom_text:
+            dot, bg, fg, txt = PALETTE["amber"], PALETTE["amber_tint"], PALETTE["amber_text"], custom_text
         elif status == "TRIGGERED":
             dot, bg, fg, txt = PALETTE["accent"], PALETTE["accent_tint"], PALETTE["accent_hover"], f"CMD · {gesture}"
         elif status == "CONTINUOUS":
@@ -952,7 +1090,7 @@ class HandGestureApp:
         self._last_highlight_key = row_key
 
     # ------------------------------------------------------------------
-    # VÒNG LẶP XỬ LÝ KHUNG HÌNH KHÔNG BLOCK GUI (root.after)
+    # VÒNG LẶP XỬ LÝ KHUNG HÌNH KHÔNG BLOCK GUI (BÙ ĐỘ TRỄ TỐI ƯU FPS)
     # ------------------------------------------------------------------
     def _update_frame(self) -> None:
         self._after_id = None
@@ -986,30 +1124,40 @@ class HandGestureApp:
             continuous_gestures=UnifiedController.CONTINUOUS_GESTURES,
         )
 
-        # Điều phối lệnh thống nhất theo Lưu đồ Hình 3.2
+        # Điều phối lệnh thống nhất theo Lưu đồ Hình 3.2 (có xử lý nhánh PENDING & chống crash FAILSAFE)
         action_msg = "Đang chờ thao tác"
-        if res.should_reset:
+        try:
+            if res.should_reset:
+                self.unified_ctrl.reset()
+                if self.is_paused:
+                    action_msg = "Đang tạm dừng lệnh (F9 để mở lại)"
+                elif raw_gesture == "FIST":
+                    action_msg = "Khóa lệnh bằng cử chỉ Nắm tay"
+                else:
+                    action_msg = "Không phát hiện bàn tay trong khung hình"
+            elif res.status == "PENDING":
+                action_msg = self.unified_ctrl.on_pending()
+            elif features is not None:
+                if res.status == "CONTINUOUS":
+                    action_msg = self.unified_ctrl.handle_continuous(features, res.gesture)
+                elif res.status == "TRIGGERED":
+                    action_msg = self.unified_ctrl.handle_discrete(res.gesture)
+        except pyautogui.FailSafeException:
+            # An toàn tuyệt đối nếu con trỏ chạm góc màn hình -> tự bật Pause thay vì treo app
+            self.is_paused = True
             self.unified_ctrl.reset()
-            if self.is_paused:
-                action_msg = "Đang tạm dừng lệnh (Pause)"
-            elif raw_gesture == "FIST":
-                action_msg = "Khóa lệnh bằng cử chỉ Nắm tay"
-            else:
-                action_msg = "Không phát hiện bàn tay trong khung hình"
-        elif features is not None:
-            if res.status == "CONTINUOUS":
-                action_msg = self.unified_ctrl.handle_continuous(features, res.gesture)
-            elif res.status == "TRIGGERED":
-                action_msg = self.unified_ctrl.handle_discrete(res.gesture)
+            self._sync_pause_visuals()
+            action_msg = "Đã kích hoạt tự bảo vệ góc màn hình — tạm dừng lệnh (F9 để mở lại)"
 
         t_now = time.perf_counter()
         latency_ms = (t_now - t_start) * 1000.0
         fps = 1.0 / max(t_now - self.prev_time, 1e-6)
         self.prev_time = t_now
 
-        # Cập nhật badge trạng thái (cho cả cửa sổ đầy đủ lẫn thanh Mini Bar)
+        # Cập nhật badge trạng thái (hiện đếm ngược xóa nét nếu đang giữ OPEN_PALM)
         badge_status = "PAUSED" if self.is_paused else res.status
-        self._update_status_badge(badge_status, res.gesture)
+        clear_hint = None if self.is_paused else self.unified_ctrl.clear_progress_text
+        self._update_status_badge(badge_status, res.gesture, custom_text=clear_hint)
 
         # Khi đang ở Mini Mode (trình chiếu PowerPoint), bỏ qua render ảnh webcam để tiết kiệm CPU
         if not self.is_mini_mode:
@@ -1021,25 +1169,27 @@ class HandGestureApp:
             self.tracker.draw_overlay(frame_bgr, landmarks_px, draw_roi=True)
 
             display_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-            pil_img = Image.fromarray(display_rgb)
-            ctk_img = ctk.CTkImage(
-                light_image=pil_img,
-                dark_image=pil_img,
-                size=(config.FRAME_WIDTH, config.FRAME_HEIGHT),
-            )
-            self._current_ctk_img = ctk_img
-            self.video_label.configure(image=ctk_img, text="")
+            photo = ImageTk.PhotoImage(image=Image.fromarray(display_rgb))
+            self._current_photo = photo
+            self.video_label.configure(image=photo, text="")
 
             self.fps_label.configure(text=f"{fps:4.1f} FPS · {latency_ms:4.1f} ms")
             self._highlight_gesture_row(raw_gesture if not self.is_paused else None)
             self._set_action_msg(action_msg)
 
-        # Lặp lại sau 15 ms (~60 Hz trần) mà không block luồng sự kiện GUI
+        # Hẹn giờ bù thời gian xử lý để đạt trần ~30-60 Hz mượt mà không cộng dồn 15 ms thừa
         if self.camera_running and not self._closing:
-            self._after_id = self.root.after(15, self._update_frame)
+            delay_ms = max(1, 16 - int(latency_ms))
+            self._after_id = self.root.after(delay_ms, self._update_frame)
 
     def _on_close(self) -> None:
         self._closing = True
+        if self._hotkey_after_id is not None:
+            try:
+                self.root.after_cancel(self._hotkey_after_id)
+            except Exception:
+                pass
+            self._hotkey_after_id = None
         self._stop_camera()
         if self.mini_win is not None and self.mini_win.winfo_exists():
             self.mini_win.destroy()

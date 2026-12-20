@@ -3,11 +3,11 @@ controllers.py — Thực thi điều khiển máy tính theo chế độ thốn
 Phụ trách: Phan Thế Quân.
 
 Gồm 4 bộ điều khiển chuyên biệt và 1 bộ điều phối thống nhất (UnifiedController):
-  1. MouseController      : Chuột (nội suy ROI, lọc EMA + dead-zone, đóng băng khi chụm, click/kéo thả, cuộn Δy).
+  1. MouseController      : Chuột (nội suy ROI kẹp biên an toàn, lọc EMA + dead-zone, đóng băng khi chụm, click/kéo thả, cuộn Δy).
   2. PowerPointController : Chuyển slide PowerPoint (3 ngón -> Right, 4 ngón -> Left).
   3. VolumeController     : Âm lượng Windows theo bước bằng Pycaw (ngón cái lên/xuống).
-  4. AirCanvasController  : Vẽ trực tiếp lên màn hình thật (ScreenOverlay) + giữ mặt nạ bitwise OpenCV (Chương 4).
-  5. UnifiedController    : Kết hợp cả 4 bộ trên thành 1 bộ cử chỉ không xung đột (1 cử chỉ = 1 lệnh).
+  4. AirCanvasController  : Vẽ trực tiếp lên màn hình thật (ScreenOverlay + Undo) + mặt nạ bitwise OpenCV chuẩn Chương 4.
+  5. UnifiedController    : Kết hợp cả 4 bộ trên thành 1 bộ cử chỉ không xung đột (1 cử chỉ = 1 lệnh), xử lý an toàn cả nhánh PENDING.
 """
 
 import os
@@ -24,6 +24,9 @@ from hand_tracker import HandTracker
 # Tắt độ trễ mặc định 0.1s của PyAutoGUI để chế độ Chuột đạt tốc độ khung hình cao
 pyautogui.PAUSE = 0
 pyautogui.FAILSAFE = True
+
+# Lề an toàn 5 px tránh con trỏ chạm đúng góc (0, 0) kích hoạt pyautogui.FAILSAFE
+SAFE_MARGIN_PX = 5
 
 
 class MouseController:
@@ -54,11 +57,37 @@ class MouseController:
         self._is_dragging = False
         self._prev_scroll_y = None
 
+    def release_on_pending(self, now: float | None = None) -> str | None:
+        """
+        Xử lý an toàn khi cử chỉ tạm rơi sang PENDING (UNKNOWN hoặc đang chờ ổn định):
+          - Nếu đang kéo thả -> nhả chuột trái ngay để không bao giờ kẹt mouseDown.
+          - Nếu vừa chụm nhanh (< DRAG_HOLD_SEC) rồi buông qua UNKNOWN -> phát click ngay để không nuốt click.
+        """
+        now = time.monotonic() if now is None else now
+        self._prev_scroll_y = None
+        if self._is_dragging:
+            self._gui.mouseUp()
+            self._is_dragging = False
+            self._pinch_start = None
+            return "Tha keo tha"
+        if self._pinch_start is not None:
+            held = now - self._pinch_start
+            self._pinch_start = None
+            if held < config.DRAG_HOLD_SEC:
+                self._gui.click()
+                return "Click trai"
+        return None
+
     def _map_and_smooth(self, index_tip: tuple[float, float]) -> tuple[float, float]:
-        """Nội suy tọa độ P8 từ vùng ROI ra độ phân giải màn hình và lọc mượt EMA + dead-zone."""
+        """Nội suy tọa độ P8 từ vùng ROI ra độ phân giải màn hình (kẹp biên an toàn) và lọc mượt EMA + dead-zone."""
         x1, y1, x2, y2 = HandTracker.get_roi_rect()
-        raw_x = float(np.interp(index_tip[0], [x1, x2], [0, self.screen_w - 1]))
-        raw_y = float(np.interp(index_tip[1], [y1, y2], [0, self.screen_h - 1]))
+        min_x = SAFE_MARGIN_PX
+        max_x = max(min_x, self.screen_w - 1 - SAFE_MARGIN_PX)
+        min_y = SAFE_MARGIN_PX
+        max_y = max(min_y, self.screen_h - 1 - SAFE_MARGIN_PX)
+
+        raw_x = float(np.interp(index_tip[0], [x1, x2], [min_x, max_x]))
+        raw_y = float(np.interp(index_tip[1], [y1, y2], [min_y, max_y]))
 
         if self.ema_x is None or self.ema_y is None:
             self.ema_x, self.ema_y = raw_x, raw_y
@@ -202,7 +231,7 @@ class VolumeController:
 class AirCanvasController:
     """
     Vẽ ghi chú trực tiếp lên màn hình desktop/PowerPoint (ScreenOverlay),
-    đồng thời duy trì bộ đệm canvas OpenCV + 4 bước mặt nạ bitwise (Chương 4).
+    hỗ trợ Undo từng nét, đồng thời duy trì bộ đệm canvas OpenCV + 4 bước mặt nạ bitwise (Chương 4).
     """
 
     COLORS = {
@@ -260,13 +289,22 @@ class AirCanvasController:
         self.brush_thickness = max(2, min(14, int(thickness)))
 
     def reset_stroke(self) -> None:
-        """Reset điểm trước = None khi thả ngón / mất tay để tránh kẻ đường thẳng rác."""
+        """Reset điểm trước = None khi thả ngón / mất tay / PENDING để tránh kẻ đường thẳng rác."""
         self.prev_point = None
         self.prev_screen_point = None
         self.ema_x = None
         self.ema_y = None
         if self.overlay is not None:
+            if hasattr(self.overlay, "end_stroke"):
+                self.overlay.end_stroke()
             self.overlay.update_pen_indicator(None, None)
+
+    def undo(self) -> bool:
+        """Hoàn tác nét vẽ gần nhất trên màn hình (trả về True nếu đã xóa 1 nét)."""
+        self.reset_stroke()
+        if self.overlay is not None and hasattr(self.overlay, "undo_last_stroke"):
+            return bool(self.overlay.undo_last_stroke())
+        return False
 
     def clear(self) -> None:
         """Xóa toàn bộ nét vẽ trên cả lớp phủ màn hình thật lẫn canvas OpenCV."""
@@ -307,7 +345,13 @@ class AirCanvasController:
         thickness = self.eraser_thickness if self.color_name == "Tay" else self.brush_thickness
 
         if self.overlay is not None:
-            if self.prev_screen_point is not None:
+            if self.prev_screen_point is None:
+                # Khi bắt đầu 1 nét mới: đẩy lớp phủ nổi trên PowerPoint Full-Screen & mở tag nét cho Undo
+                if hasattr(self.overlay, "bring_to_top"):
+                    self.overlay.bring_to_top()
+                if hasattr(self.overlay, "begin_stroke"):
+                    self.overlay.begin_stroke()
+            else:
                 self.overlay.draw_segment(
                     self.prev_screen_point[0],
                     self.prev_screen_point[1],
@@ -333,14 +377,16 @@ class AirCanvasController:
         Ghép lớp nét vẽ canvas lên khung hình webcam bằng đúng 4 bước mặt nạ bitwise (Chương 4):
           1. Chuyển canvas sang ảnh xám.
           2. Tạo mặt nạ nhị phân mask bằng cv2.threshold.
-          3. Xóa vùng có nét vẽ trên ảnh webcam bằng bitwise_not + bitwise_and.
-          4. Cộng lớp nét vẽ canvas vào bằng bitwise_or.
+          3. Lọc nền bg bằng bitwise_not + bitwise_and và lọc riêng nét vẽ fg bằng bitwise_and(mask)
+             (tránh pixel viền mờ LINE_AA làm sai màu nền tại vùng mask == 0).
+          4. Cộng nền và nét vẽ bằng bitwise_or(bg, fg).
         """
         gray = cv2.cvtColor(self.canvas, cv2.COLOR_BGR2GRAY)
         _, mask = cv2.threshold(gray, 10, 255, cv2.THRESH_BINARY)
         mask_inv = cv2.bitwise_not(mask)
         bg = cv2.bitwise_and(frame_bgr, frame_bgr, mask=mask_inv)
-        return cv2.bitwise_or(bg, self.canvas)
+        fg = cv2.bitwise_and(self.canvas, self.canvas, mask=mask)
+        return cv2.bitwise_or(bg, fg)
 
 
 class UnifiedController:
@@ -353,7 +399,7 @@ class UnifiedController:
       • THREE_FINGERS: Chuyển slide kế tiếp (Right).
       • FOUR_FINGERS : Quay lại slide trước (Left).
       • THUMB_UP/DOWN: Tăng / giảm âm lượng Windows (+5% / -5%).
-      • DRAW_SIGN    : Vẽ trực tiếp lên màn hình thật (trỏ + út 🤘).
+      • DRAW_SIGN    : Vẽ trực tiếp lên màn hình thật (trỏ + út).
       • OPEN_PALM    : Giữ 0.8s để xóa toàn bộ nét vẽ trên màn hình.
     """
 
@@ -373,16 +419,30 @@ class UnifiedController:
 
         self._clear_hold_start: float | None = None
         self._clear_fired: bool = False
+        self.clear_progress_text: str | None = None
 
     def _reset_clear_hold(self) -> None:
         self._clear_hold_start = None
         self._clear_fired = False
+        self.clear_progress_text = None
 
     def reset(self) -> None:
         """Reset toàn bộ trạng thái tạm (EMA chuột, kéo thả, nét vẽ, bộ đếm xóa màn hình)."""
         self.mouse_ctrl.reset()
         self.canvas_ctrl.reset_stroke()
         self._reset_clear_hold()
+
+    def on_pending(self, now: float | None = None) -> str:
+        """
+        Gọi khi GestureStabilizer trả về PENDING (UNKNOWN hoặc đang đếm khung lệnh rời rạc):
+          - Ngắt nét vẽ ngay (chống kẻ đường thẳng rác).
+          - Reset bộ đếm giữ 5 ngón xóa màn hình (chống xóa nhầm).
+          - Nhả kéo thả / hoàn tất click nhanh nếu đang chụm (chống kẹt chuột & nuốt click).
+        """
+        self.canvas_ctrl.reset_stroke()
+        self._reset_clear_hold()
+        mouse_msg = self.mouse_ctrl.release_on_pending(now=now)
+        return mouse_msg or "Dang cho on dinh..."
 
     def handle_continuous(self, features: dict, gesture: str, now: float | None = None) -> str:
         """Xử lý các thao tác liên tục (không qua cooldown)."""
@@ -404,12 +464,18 @@ class UnifiedController:
             if self._clear_hold_start is None:
                 self._clear_hold_start = now
                 self._clear_fired = False
+                self.clear_progress_text = f"Xóa nét: 0.0/{config.CLEAR_HOLD_SEC:.1f}s"
                 return "Dang giu 5 ngon de xoa net..."
             held = now - self._clear_hold_start
             if not self._clear_fired and held >= config.CLEAR_HOLD_SEC:
                 self.canvas_ctrl.clear()
                 self._clear_fired = True
+                self.clear_progress_text = "Đã xóa toàn bộ nét"
                 return "Da xoa toan bo net ve"
+            if self._clear_fired:
+                self.clear_progress_text = "Đã xóa toàn bộ nét"
+                return "Da xoa toan bo net ve"
+            self.clear_progress_text = f"Xóa nét: {held:.1f}/{config.CLEAR_HOLD_SEC:.1f}s"
             return f"Giu xoa net ({held:.1f}/{config.CLEAR_HOLD_SEC:.1f}s)"
 
         return "Cho thao tac"

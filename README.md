@@ -4,7 +4,7 @@
 
 ## Yêu cầu môi trường
 - **Hệ điều hành:** Windows 10 / 11 (64-bit)
-- **Python:** **3.9 – 3.12 (64-bit)** *(khuyên dùng Python 3.11; `mediapipe 0.10.14` chưa hỗ trợ Python 3.13+)*
+- **Python:** **3.9 – 3.12 (64-bit)** *(khuyên dùng Python 3.11 hoặc 3.12; `mediapipe 0.10.x` chưa hỗ trợ Python 3.13+)*
 - **Thiết bị:** Webcam laptop hoặc webcam rời
 
 ## Cài đặt & Chạy nhanh
@@ -39,6 +39,7 @@ Chạy kiểm thử tự động (không cần webcam):
 | Ngón cái hướng lên / xuống | Tăng / giảm âm lượng Windows (`±5%`) |
 | Giơ ngón trỏ + ngón út | Vẽ trực tiếp lên màn hình thật (PowerPoint / Desktop) |
 | Xòe cả 5 ngón (giữ `0.8s`) | Xóa toàn bộ nét vẽ trên màn hình |
+| Phím **`F9`** *(toàn cục)* | Khóa / mở tạm dừng khẩn cấp ngay cả khi PowerPoint đang Full-Screen |
 
 ## Tài liệu chi tiết & Ôn vấn đáp
 Xem cấu trúc các module và giải thích từng thuật toán xử lý ảnh tại [README_VANDAP.md](README_VANDAP.md).
