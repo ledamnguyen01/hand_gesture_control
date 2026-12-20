@@ -9,6 +9,7 @@ hand_gesture_control/
 ├── hand_tracker.py             # MediaPipe Hands + quy đổi 21 điểm mốc sang pixel (x*W, y*H) + vẽ ROI
 ├── gesture_logic.py            # (C6 & C7) Công thức (3.1), 5 bit ngón, 10 cử chỉ không xung đột & Lưu đồ Hình 3.2
 ├── screen_overlay.py           # Lớp phủ vẽ toàn màn hình trong suốt, xuyên chuột (Win32 WS_EX_LAYERED | WS_EX_TRANSPARENT)
+├── ar_hud.py                   # Hiệu ứng AR HUD kính mờ (Alpha Blending), dây cong Bezier bậc 2 & vòng đếm ngược xóa nét
 ├── controllers.py              # (Bước 6) Chuột EMA, PowerPoint, Âm lượng Pycaw, Vẽ màn hình + UnifiedController
 ├── app_gui.py                  # Giao diện Light Mode CustomTkinter (root.after) + Mini Bar trình chiếu PowerPoint
 ├── evaluate.py                 # Công cụ đo thực nghiệm FPS, ms, độ lệch chuẩn rung con trỏ (Bảng 4.1–4.2)

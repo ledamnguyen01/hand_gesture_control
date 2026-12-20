@@ -420,11 +420,13 @@ class UnifiedController:
         self._clear_hold_start: float | None = None
         self._clear_fired: bool = False
         self.clear_progress_text: str | None = None
+        self.clear_progress_ratio: float = 0.0
 
     def _reset_clear_hold(self) -> None:
         self._clear_hold_start = None
         self._clear_fired = False
         self.clear_progress_text = None
+        self.clear_progress_ratio = 0.0
 
     def reset(self) -> None:
         """Reset toàn bộ trạng thái tạm (EMA chuột, kéo thả, nét vẽ, bộ đếm xóa màn hình)."""
@@ -464,15 +466,19 @@ class UnifiedController:
             if self._clear_hold_start is None:
                 self._clear_hold_start = now
                 self._clear_fired = False
+                self.clear_progress_ratio = 0.01
                 self.clear_progress_text = f"Xóa nét: 0.0/{config.CLEAR_HOLD_SEC:.1f}s"
                 return "Dang giu 5 ngon de xoa net..."
             held = now - self._clear_hold_start
+            self.clear_progress_ratio = min(1.0, max(0.0, held / config.CLEAR_HOLD_SEC))
             if not self._clear_fired and held >= config.CLEAR_HOLD_SEC:
                 self.canvas_ctrl.clear()
                 self._clear_fired = True
+                self.clear_progress_ratio = 1.0
                 self.clear_progress_text = "Đã xóa toàn bộ nét"
                 return "Da xoa toan bo net ve"
             if self._clear_fired:
+                self.clear_progress_ratio = 1.0
                 self.clear_progress_text = "Đã xóa toàn bộ nét"
                 return "Da xoa toan bo net ve"
             self.clear_progress_text = f"Xóa nét: {held:.1f}/{config.CLEAR_HOLD_SEC:.1f}s"

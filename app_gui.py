@@ -29,6 +29,7 @@ from hand_tracker import HandTracker
 from gesture_logic import compute_features, classify_raw_gesture, GestureStabilizer
 from screen_overlay import ScreenOverlay
 from controllers import UnifiedController
+from ar_hud import ARHudOverlay
 
 # Bắt buộc Light Mode toàn ứng dụng theo đặc tả DESIGN.md
 ctk.set_appearance_mode("light")
@@ -106,6 +107,7 @@ class HandGestureApp:
         self.tracker = HandTracker()
         self.stabilizer = GestureStabilizer()
         self.unified_ctrl = UnifiedController(overlay=self.overlay)
+        self.ar_hud = ARHudOverlay()
 
         # Trạng thái vận hành
         self.cap: cv2.VideoCapture | None = None
@@ -129,6 +131,7 @@ class HandGestureApp:
 
         # Biến giao diện & tham chiếu widget
         self.prep_var = tk.StringVar(value="Mặc định (Ảnh gốc)")
+        self.ar_hud_var = tk.BooleanVar(value=True)
         self.selected_brush = "Do"
         self._last_brush_color = "Do"
         self.swatch_buttons: dict[str, ctk.CTkButton] = {}
@@ -205,6 +208,27 @@ class HandGestureApp:
             command=self._enter_mini_mode,
         )
         self.btn_mini.pack(side="right")
+
+        self.hud_switch = ctk.CTkSwitch(
+            top_inner,
+            text="AR HUD",
+            variable=self.ar_hud_var,
+            onvalue=True,
+            offvalue=False,
+            font=("Segoe UI", 11, "bold"),
+            text_color=PALETTE["ink"],
+            progress_color=PALETTE["accent"],
+            button_color="#FFFFFF",
+            button_hover_color=PALETTE["soft"],
+            fg_color=PALETTE["border_strong"],
+            width=36,
+            switch_width=34,
+            switch_height=18,
+            command=lambda: self._set_action_msg(
+                "Đã bật hiệu ứng AR HUD & dây Bezier" if self.ar_hud_var.get() else "Đã tắt AR HUD (khung xương cơ bản)"
+            ),
+        )
+        self.hud_switch.pack(side="right", padx=(0, 12))
 
         # 2) Khung nội dung chính 2 cột
         body = ctk.CTkFrame(self.root, fg_color="transparent")
@@ -1159,14 +1183,29 @@ class HandGestureApp:
         clear_hint = None if self.is_paused else self.unified_ctrl.clear_progress_text
         self._update_status_badge(badge_status, res.gesture, custom_text=clear_hint)
 
+        # Ghi sự kiện vào nhật ký HUD
+        self.ar_hud.log_event(action_msg)
+
         # Khi đang ở Mini Mode (trình chiếu PowerPoint), bỏ qua render ảnh webcam để tiết kiệm CPU
         if not self.is_mini_mode:
-            if features is not None and res.gesture == "DRAW_SIGN":
-                p8 = (int(features["index_tip"][0]), int(features["index_tip"][1]))
-                cv2.circle(frame_bgr, p8, 8, self.unified_ctrl.canvas_ctrl.brush_color, 2)
-
             self.last_frame_bgr = frame_bgr.copy()
-            self.tracker.draw_overlay(frame_bgr, landmarks_px, draw_roi=True)
+            if self.ar_hud_var.get():
+                clear_ratio = 0.0 if self.is_paused else self.unified_ctrl.clear_progress_ratio
+                self.ar_hud.draw(
+                    frame_bgr=frame_bgr,
+                    landmarks_px=landmarks_px,
+                    features=features,
+                    status=badge_status,
+                    gesture=res.gesture,
+                    fps=fps,
+                    clear_ratio=clear_ratio,
+                    brush_color_bgr=self.unified_ctrl.canvas_ctrl.brush_color,
+                )
+            else:
+                if features is not None and res.gesture == "DRAW_SIGN":
+                    p8 = (int(features["index_tip"][0]), int(features["index_tip"][1]))
+                    cv2.circle(frame_bgr, p8, 8, self.unified_ctrl.canvas_ctrl.brush_color, 2)
+                self.tracker.draw_overlay(frame_bgr, landmarks_px, draw_roi=True)
 
             display_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
             photo = ImageTk.PhotoImage(image=Image.fromarray(display_rgb))
