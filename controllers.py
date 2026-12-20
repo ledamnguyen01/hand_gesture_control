@@ -337,6 +337,19 @@ class AirCanvasController:
             self.ema_y = alpha * raw_y + (1.0 - alpha) * self.ema_y
         return self.ema_x, self.ema_y
 
+    def hover_on_screen(self, features: dict) -> str:
+        """Nhấc bút (ngắt nét) nhưng vẫn di chuyển chấm tròn đầu bút trên màn hình để căn vị trí vẽ."""
+        self.prev_point = None
+        self.prev_screen_point = None
+        if self.overlay is not None and hasattr(self.overlay, "end_stroke"):
+            self.overlay.end_stroke()
+
+        sx, sy = self._map_to_screen(features["index_tip"])
+        hex_color = self.HEX_COLORS[self.color_name]
+        if self.overlay is not None:
+            self.overlay.update_pen_indicator(sx, sy, hex_color)
+        return f"Nhac but — can vi tri ({self.color_name})"
+
     def draw_on_screen(self, features: dict) -> str:
         """Vẽ nét trực tiếp lên màn hình thật bằng cử chỉ DRAW_SIGN (trỏ + út)."""
         index_tip = features["index_tip"]
@@ -391,19 +404,23 @@ class AirCanvasController:
 
 class UnifiedController:
     """
-    Bộ điều khiển thống nhất — mọi chức năng hoạt động đồng thời, không cần bấm chọn chế độ:
+    Bộ điều khiển thống nhất — mọi chức năng hoạt động đồng thời:
       • FIST         : Khóa lệnh (xử lý ở GestureStabilizer -> gọi reset()).
-      • ONE_FINGER   : Rê chuột (EMA + dead-zone + đóng băng sắp chụm).
-      • PINCH        : Click trái (< 0.35s) / Kéo thả (>= 0.35s).
-      • TWO_FINGERS  : Cuộn trang lên / xuống theo Δy.
-      • THREE_FINGERS: Chuyển slide kế tiếp (Right).
-      • FOUR_FINGERS : Quay lại slide trước (Left).
-      • THUMB_UP/DOWN: Tăng / giảm âm lượng Windows (+5% / -5%).
-      • DRAW_SIGN    : Vẽ trực tiếp lên màn hình thật (trỏ + út).
-      • OPEN_PALM    : Giữ 0.8s để xóa toàn bộ nét vẽ trên màn hình.
+      • DRAW_SIGN    : Nháy Trỏ + Út (hoặc phím F8) để Bật / Tắt Chế độ Bút vẽ (lệnh rời rạc).
+      • Khi TẮT Bút vẽ (mặc định):
+          - ONE_FINGER : Rê chuột (EMA + dead-zone + đóng băng sắp chụm).
+          - PINCH      : Click trái (< 0.35s) / Kéo thả (>= 0.35s).
+          - TWO_FINGERS: Cuộn trang lên / xuống theo Δy.
+      • Khi BẬT Bút vẽ (Kiểu 1A — vẽ bằng 1 ngón cực mượt):
+          - ONE_FINGER : Vẽ nét trực tiếp lên màn hình thật.
+          - TWO_FINGERS: Nhấc bút & di chuyển chấm tròn căn vị trí (không vẽ).
+      • Luôn hoạt động ở cả 2 trạng thái:
+          - THREE_FINGERS / FOUR_FINGERS: Chuyển slide kế / trước (Right / Left).
+          - THUMB_UP / THUMB_DOWN       : Tăng / giảm âm lượng Windows (+5% / -5%).
+          - OPEN_PALM (giữ 0.8s)        : Xóa toàn bộ nét vẽ trên màn hình.
     """
 
-    CONTINUOUS_GESTURES = {"ONE_FINGER", "PINCH", "TWO_FINGERS", "DRAW_SIGN", "OPEN_PALM"}
+    CONTINUOUS_GESTURES = {"ONE_FINGER", "PINCH", "TWO_FINGERS", "OPEN_PALM"}
 
     def __init__(
         self,
@@ -417,10 +434,17 @@ class UnifiedController:
         self.vol_ctrl = VolumeController(endpoint=audio_endpoint)
         self.canvas_ctrl = AirCanvasController(overlay=overlay, screen_size=screen_size)
 
+        self.draw_mode: bool = False
         self._clear_hold_start: float | None = None
         self._clear_fired: bool = False
         self.clear_progress_text: str | None = None
         self.clear_progress_ratio: float = 0.0
+
+    def toggle_draw_mode(self) -> bool:
+        """Bật / tắt Chế độ Bút vẽ (1 ngón vẽ, 2 ngón nhấc bút) và reset trạng thái tạm."""
+        self.draw_mode = not self.draw_mode
+        self.reset()
+        return self.draw_mode
 
     def _reset_clear_hold(self) -> None:
         self._clear_hold_start = None
@@ -436,7 +460,7 @@ class UnifiedController:
 
     def on_pending(self, now: float | None = None) -> str:
         """
-        Gọi khi GestureStabilizer trả về PENDING (UNKNOWN hoặc đang đếm khung lệnh rời rạc):
+        Gọi khi GestureStabilizer trả về PENDING kéo dài:
           - Ngắt nét vẽ ngay (chống kẻ đường thẳng rác).
           - Reset bộ đếm giữ 5 ngón xóa màn hình (chống xóa nhầm).
           - Nhả kéo thả / hoàn tất click nhanh nếu đang chụm (chống kẹt chuột & nuốt click).
@@ -450,15 +474,21 @@ class UnifiedController:
         """Xử lý các thao tác liên tục (không qua cooldown)."""
         now = time.monotonic() if now is None else now
 
+        # Nếu đang BẬT Chế độ Bút vẽ: 1 ngón = vẽ, 2 ngón = nhấc bút căn vị trí
+        if self.draw_mode and gesture in ("ONE_FINGER", "TWO_FINGERS", "PINCH"):
+            self.mouse_ctrl.reset()
+            self._reset_clear_hold()
+            if gesture == "ONE_FINGER":
+                return self.canvas_ctrl.draw_on_screen(features)
+            if gesture == "TWO_FINGERS":
+                return self.canvas_ctrl.hover_on_screen(features)
+            self.canvas_ctrl.reset_stroke()
+            return "Nhac but (dang o che do ve)"
+
         if gesture in ("ONE_FINGER", "PINCH", "TWO_FINGERS"):
             self.canvas_ctrl.reset_stroke()
             self._reset_clear_hold()
             return self.mouse_ctrl.handle(features, gesture, now=now)
-
-        if gesture == "DRAW_SIGN":
-            self.mouse_ctrl.reset()
-            self._reset_clear_hold()
-            return self.canvas_ctrl.draw_on_screen(features)
 
         if gesture == "OPEN_PALM":
             self.mouse_ctrl.reset()
@@ -492,6 +522,9 @@ class UnifiedController:
         self.canvas_ctrl.reset_stroke()
         self._reset_clear_hold()
 
+        if gesture == "DRAW_SIGN":
+            enabled = self.toggle_draw_mode()
+            return "DA BAT CHE DO BUT VE (1 ngon ve)" if enabled else "Da tat but ve (quay ve Chuot)"
         if gesture in ("THREE_FINGERS", "FOUR_FINGERS"):
             return self.ppt_ctrl.handle_discrete(gesture)
         if gesture in ("THUMB_UP", "THUMB_DOWN"):

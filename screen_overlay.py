@@ -42,7 +42,7 @@ GESTURE_LABELS_VN = {
     "FOUR_FINGERS": "4 ngón · Slide trước",
     "THUMB_UP": "Ngón cái lên · Tăng loa",
     "THUMB_DOWN": "Ngón cái xuống · Giảm loa",
-    "DRAW_SIGN": "Trỏ + Út · Vẽ màn hình",
+    "DRAW_SIGN": "Trỏ + Út · Bật / Tắt bút vẽ",
     "OPEN_PALM": "Xòe 5 ngón · Xóa nét",
 }
 
@@ -163,6 +163,7 @@ class ScreenOverlay:
         gesture: str,
         action_text: str,
         clear_ratio: float = 0.0,
+        draw_mode: bool = False,
     ) -> None:
         """Cập nhật nội dung thẻ HUD nổi ngoài màn hình (chỉ vẽ lại khi trạng thái đổi)."""
         if not self._hud_visible:
@@ -176,7 +177,7 @@ class ScreenOverlay:
 
         ratio_bucket = round(min(1.0, max(0.0, clear_ratio)), 2)
         short_action = action_text[:34] if action_text else ""
-        key = (status, gesture, short_action, ratio_bucket)
+        key = (status, gesture, short_action, ratio_bucket, draw_mode)
         if key == self._last_hud_key:
             return
         self._last_hud_key = key
@@ -187,9 +188,16 @@ class ScreenOverlay:
         elif gesture == "FIST":
             color = "#DC2626"
             title = "Nắm tay · Khóa lệnh"
-        elif gesture == "DRAW_SIGN":
+        elif draw_mode:
             color = "#D97706"
-            title = GESTURE_LABELS_VN["DRAW_SIGN"]
+            if gesture == "ONE_FINGER":
+                title = "BÚT VẼ · Đang vẽ (1 ngón)"
+            elif gesture == "TWO_FINGERS":
+                title = "BÚT VẼ · Nhấc bút (2 ngón)"
+            elif gesture == "OPEN_PALM":
+                title = "BÚT VẼ · Xòe 5 ngón xóa nét"
+            else:
+                title = "BÚT VẼ · 1 ngón vẽ | 2 ngón nhấc"
         elif gesture == "PINCH":
             color = "#2563EB"
             title = GESTURE_LABELS_VN["PINCH"]

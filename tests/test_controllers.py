@@ -234,10 +234,18 @@ class TestUnifiedController(unittest.TestCase):
         uc.handle_continuous({"index_tip": (300.0, 240.0), "pinch_dist": 0.70}, "ONE_FINGER", now=1.0)
         self.assertEqual(gui.events[-1][0], "moveTo")
 
-        # 2. Chuyển sang vẽ màn hình bằng DRAW_SIGN (trỏ + út) không cần đổi chế độ
-        uc.handle_continuous({"index_tip": (250.0, 200.0), "pinch_dist": 0.70}, "DRAW_SIGN", now=1.1)
-        uc.handle_continuous({"index_tip": (350.0, 220.0), "pinch_dist": 0.70}, "DRAW_SIGN", now=1.2)
+        # 2. Nháy DRAW_SIGN (lệnh rời rạc) để BẬT Chế độ Bút vẽ -> dùng 1 ngón vẽ, 2 ngón nhấc bút
+        uc.handle_discrete("DRAW_SIGN")
+        self.assertTrue(uc.draw_mode)
+        uc.handle_continuous({"index_tip": (250.0, 200.0), "pinch_dist": 0.70}, "ONE_FINGER", now=1.1)
+        uc.handle_continuous({"index_tip": (350.0, 220.0), "pinch_dist": 0.70}, "ONE_FINGER", now=1.2)
         self.assertEqual(len(ov.segments), 1)
+        # Giơ 2 ngón -> nhấc bút (ngắt nét, không kẻ thêm segment)
+        uc.handle_continuous({"index_tip": (420.0, 260.0), "pinch_dist": 0.70}, "TWO_FINGERS", now=1.3)
+        self.assertIsNone(uc.canvas_ctrl.prev_screen_point)
+        # Nháy DRAW_SIGN lần nữa -> TẮT Chế độ Bút vẽ (quay về chuột)
+        uc.handle_discrete("DRAW_SIGN")
+        self.assertFalse(uc.draw_mode)
 
         # 3. Chuyển slide 3 ngón / 4 ngón và chỉnh âm lượng ngón cái
         uc.handle_discrete("THREE_FINGERS")
@@ -278,12 +286,14 @@ class TestUnifiedController(unittest.TestCase):
         uc.on_pending(now=2.12)
         self.assertIn(("click",), gui.events)
 
-        # Probe A2: Đang DRAW_SIGN -> PENDING -> DRAW_SIGN chỗ khác -> KHÔNG kẻ vệt nối rác
-        uc.handle_continuous({"index_tip": (120.0, 100.0), "pinch_dist": 0.80}, "DRAW_SIGN", now=3.00)
+        # Probe A2: Đang vẽ bằng 1 ngón trong draw_mode -> PENDING -> vẽ chỗ khác -> KHÔNG kẻ vệt nối rác
+        uc.handle_discrete("DRAW_SIGN")
+        uc.handle_continuous({"index_tip": (120.0, 100.0), "pinch_dist": 0.80}, "ONE_FINGER", now=3.00)
         uc.on_pending(now=3.05)
         self.assertIsNone(uc.canvas_ctrl.prev_screen_point)
-        uc.handle_continuous({"index_tip": (500.0, 350.0), "pinch_dist": 0.80}, "DRAW_SIGN", now=3.20)
+        uc.handle_continuous({"index_tip": (500.0, 350.0), "pinch_dist": 0.80}, "ONE_FINGER", now=3.20)
         self.assertEqual(len(ov.segments), 0)
+        uc.handle_discrete("DRAW_SIGN")
 
         # Probe A3: OPEN_PALM 1 khung -> PENDING -> 0.9s sau OPEN_PALM lại -> KHÔNG xóa nhầm bảng
         uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=10.0)

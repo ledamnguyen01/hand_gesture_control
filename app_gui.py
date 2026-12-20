@@ -37,6 +37,7 @@ ctk.set_appearance_mode("light")
 # Cờ Win32 giúp Mini Floating Bar không cướp focus bàn phím của PowerPoint khi bấm đổi màu
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
+VK_F8 = 0x77
 VK_F9 = 0x78
 
 # Bảng màu Light Mode (Daylight Studio — Single Accent Cobalt)
@@ -88,7 +89,7 @@ GESTURE_ROWS = [
     ("TWO_FINGERS", "2 ngón (trỏ + giữa)", "Cuộn lên / xuống"),
     ("SLIDE", "3 ngón / 4 ngón", "Slide kế / trước"),
     ("VOLUME", "Ngón cái lên / xuống", "Tăng / Giảm loa"),
-    ("DRAW_SIGN", "Trỏ + Út", "Vẽ lên màn hình"),
+    ("DRAW_SIGN", "Trỏ + Út (nháy) / F8", "Bật/Tắt vẽ (1 ngón)"),
     ("OPEN_PALM", "Xòe 5 ngón (0.8s)", "Xóa toàn bộ nét"),
 ]
 
@@ -116,6 +117,7 @@ class HandGestureApp:
         self._closing = False
         self._after_id: str | None = None
         self._hotkey_after_id: str | None = None
+        self._f8_was_down = False
         self._f9_was_down = False
         self._read_fail_count = 0
         self._pending_count = 0
@@ -143,6 +145,7 @@ class HandGestureApp:
 
         # Cửa sổ thanh nổi Mini Floating Bar (khởi tạo khi bấm Thu gọn)
         self.mini_win: tk.Toplevel | None = None
+        self.mini_btn_draw: ctk.CTkButton | None = None
         self.mini_btn_eraser: ctk.CTkButton | None = None
         self._drag_offset = (0, 0)
 
@@ -418,10 +421,26 @@ class HandGestureApp:
         ctk.CTkLabel(
             brush_head, text="3. Bút vẽ lên màn hình", font=("Segoe UI", 12, "bold"), text_color=PALETTE["ink"]
         ).pack(side="left")
-        self.brush_label = ctk.CTkLabel(
-            brush_head, text="Màu: Đỏ", font=("Segoe UI", 11), text_color=PALETTE["muted"]
+        self.btn_draw_mode = ctk.CTkButton(
+            brush_head,
+            text="Bật bút vẽ (F8)",
+            width=112,
+            height=24,
+            corner_radius=999,
+            font=("Segoe UI", 11, "bold"),
+            fg_color=PALETTE["soft"],
+            hover_color=PALETTE["soft_hover"],
+            text_color=PALETTE["ink"],
+            border_width=1,
+            border_color=PALETTE["border_strong"],
+            command=self._toggle_draw_mode,
         )
-        self.brush_label.pack(side="right")
+        self.btn_draw_mode.pack(side="right")
+
+        self.brush_label = ctk.CTkLabel(
+            brush_card, text="Màu: Đỏ · 1 ngón vẽ | 2 ngón nhấc bút", font=("Segoe UI", 10), text_color=PALETTE["muted"]
+        )
+        self.brush_label.pack(anchor="w", padx=9, pady=(0, 4))
 
         swatch_row = ctk.CTkFrame(brush_card, fg_color="transparent")
         swatch_row.pack(fill="x", padx=9, pady=(0, 6))
@@ -576,7 +595,7 @@ class HandGestureApp:
 
         ctk.CTkLabel(
             bot_inner,
-            text="Phím F9: Tạm dừng nhanh · ScreenOverlay: Click-through",
+            text="F8: Bật/Tắt bút vẽ · F9: Tạm dừng nhanh",
             font=("Consolas", 10),
             text_color=PALETTE["muted"],
         ).pack(side="right")
@@ -596,16 +615,21 @@ class HandGestureApp:
         return card
 
     # ------------------------------------------------------------------
-    # PHÍM TẮT KHẨN CẤP TOÀN CỤC (F9 — HOẠT ĐỘNG CẢ KHI POWERPOINT FULL-SCREEN)
+    # PHÍM TẮT KHẨN CẤP TOÀN CỤC (F8: BẬT/TẮT BÚT VẼ | F9: TẠM DỪNG)
     # ------------------------------------------------------------------
     def _poll_global_hotkey(self) -> None:
         if self._closing:
             return
         try:
-            is_down = bool(ctypes.windll.user32.GetAsyncKeyState(VK_F9) & 0x8000)
-            if is_down and not self._f9_was_down:
+            f8_down = bool(ctypes.windll.user32.GetAsyncKeyState(VK_F8) & 0x8000)
+            if f8_down and not self._f8_was_down:
+                self._toggle_draw_mode()
+            self._f8_was_down = f8_down
+
+            f9_down = bool(ctypes.windll.user32.GetAsyncKeyState(VK_F9) & 0x8000)
+            if f9_down and not self._f9_was_down:
                 self._toggle_pause()
-            self._f9_was_down = is_down
+            self._f9_was_down = f9_down
         except Exception:
             pass
         self._hotkey_after_id = self.root.after(80, self._poll_global_hotkey)
@@ -666,6 +690,22 @@ class HandGestureApp:
             pady=3,
         )
         self.mini_badge.pack(side="left", padx=(0, 8))
+
+        self.mini_btn_draw = ctk.CTkButton(
+            inner,
+            text="Bút vẽ",
+            width=66,
+            height=26,
+            corner_radius=8,
+            font=("Segoe UI", 11, "bold"),
+            fg_color=PALETTE["soft"],
+            hover_color=PALETTE["soft_hover"],
+            text_color=PALETTE["ink"],
+            border_width=1,
+            border_color=PALETTE["border_strong"],
+            command=self._toggle_draw_mode,
+        )
+        self.mini_btn_draw.pack(side="left", padx=(0, 6))
 
         self.mini_swatch_buttons.clear()
         for cname, _lbl, hex_col, hover_col in BRUSH_SWATCHES:
@@ -755,6 +795,7 @@ class HandGestureApp:
 
         self.mini_win = win
         self._sync_swatch_visuals()
+        self._sync_draw_mode_visuals()
         self._sync_pause_visuals()
 
         # Đồng bộ ngay trạng thái badge hiện tại lên Mini Bar (tránh lệch PAUSED vs OFF)
@@ -858,9 +899,56 @@ class HandGestureApp:
             "Vang": "Màu: Vàng",
             "Tay": "Công cụ: Tẩy",
         }
-        self.brush_label.configure(text=label_map.get(name, name))
+        self.brush_label.configure(text=f"{label_map.get(name, name)} · 1 ngón vẽ | 2 ngón nhấc bút")
         self._sync_swatch_visuals()
         self._set_action_msg(f"Đã chọn bút vẽ: {label_map.get(name, name)}")
+
+    def _sync_draw_mode_visuals(self) -> None:
+        is_draw = self.unified_ctrl.draw_mode
+        if is_draw:
+            self.btn_draw_mode.configure(
+                text="Đang vẽ (F8)",
+                fg_color=PALETTE["amber_tint"],
+                hover_color="#FEF3C7",
+                text_color=PALETTE["amber_text"],
+                border_color="#FCD34D",
+            )
+        else:
+            self.btn_draw_mode.configure(
+                text="Bật bút vẽ (F8)",
+                fg_color=PALETTE["soft"],
+                hover_color=PALETTE["soft_hover"],
+                text_color=PALETTE["ink"],
+                border_color=PALETTE["border_strong"],
+            )
+        if self.mini_btn_draw is not None and self.mini_win is not None and self.mini_win.winfo_exists():
+            if is_draw:
+                self.mini_btn_draw.configure(
+                    text="Đang vẽ",
+                    fg_color=PALETTE["amber_tint"],
+                    text_color=PALETTE["amber_text"],
+                    border_color="#FCD34D",
+                )
+            else:
+                self.mini_btn_draw.configure(
+                    text="Bút vẽ",
+                    fg_color=PALETTE["soft"],
+                    text_color=PALETTE["ink"],
+                    border_color=PALETTE["border_strong"],
+                )
+
+    def _toggle_draw_mode(self) -> None:
+        enabled = self.unified_ctrl.toggle_draw_mode()
+        self._sync_draw_mode_visuals()
+        msg = "ĐÃ BẬT BÚT VẼ — 1 ngón vẽ, 2 ngón nhấc bút" if enabled else "Đã tắt bút vẽ — quay về điều khiển chuột"
+        self._set_action_msg(msg)
+        if self.camera_running and self.desktop_hud_var.get():
+            self.overlay.update_hud(
+                "PAUSED" if self.is_paused else "CONTINUOUS",
+                "NONE",
+                msg,
+                draw_mode=enabled,
+            )
 
     def _toggle_eraser(self) -> None:
         if self.selected_brush == "Tay":
@@ -1213,6 +1301,8 @@ class HandGestureApp:
                     action_msg = self.unified_ctrl.handle_continuous(features, res.gesture)
                 elif res.status == "TRIGGERED":
                     action_msg = self.unified_ctrl.handle_discrete(res.gesture)
+                    if res.gesture == "DRAW_SIGN":
+                        self._sync_draw_mode_visuals()
         except pyautogui.FailSafeException:
             # An toàn tuyệt đối nếu con trỏ chạm góc màn hình -> tự bật Pause thay vì treo app
             self.is_paused = True
@@ -1231,9 +1321,14 @@ class HandGestureApp:
         badge_status = "PAUSED" if self.is_paused else res.status
         clear_hint = None if self.is_paused else self.unified_ctrl.clear_progress_text
         clear_ratio = 0.0 if self.is_paused else self.unified_ctrl.clear_progress_ratio
+        draw_mode_on = self.unified_ctrl.draw_mode
+        if not self.is_paused and draw_mode_on and clear_hint is None and res.gesture != "FIST":
+            clear_hint = "BÚT VẼ · 1 ngón vẽ" if res.gesture == "ONE_FINGER" else "BÚT VẼ · Nhấc bút"
         self._update_status_badge(badge_status, res.gesture, custom_text=clear_hint)
         if self.desktop_hud_var.get():
-            self.overlay.update_hud(badge_status, res.gesture, action_msg, clear_ratio=clear_ratio)
+            self.overlay.update_hud(
+                badge_status, res.gesture, action_msg, clear_ratio=clear_ratio, draw_mode=draw_mode_on
+            )
 
         # Ghi sự kiện vào nhật ký HUD
         self.ar_hud.log_event(action_msg)
@@ -1247,13 +1342,13 @@ class HandGestureApp:
                     landmarks_px=landmarks_px,
                     features=features,
                     status=badge_status,
-                    gesture=res.gesture,
+                    gesture="DRAW_SIGN" if (draw_mode_on and res.gesture == "ONE_FINGER") else res.gesture,
                     fps=fps,
                     clear_ratio=clear_ratio,
                     brush_color_bgr=self.unified_ctrl.canvas_ctrl.brush_color,
                 )
             else:
-                if features is not None and res.gesture == "DRAW_SIGN":
+                if features is not None and draw_mode_on and res.gesture in ("ONE_FINGER", "TWO_FINGERS"):
                     p8 = (int(features["index_tip"][0]), int(features["index_tip"][1]))
                     cv2.circle(frame_bgr, p8, 8, self.unified_ctrl.canvas_ctrl.brush_color, 2)
                 self.tracker.draw_overlay(frame_bgr, landmarks_px, draw_roi=True)

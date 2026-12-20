@@ -37,7 +37,7 @@ Chạy kiểm thử tự động (không cần webcam):
 | Giơ 3 ngón | Chuyển slide kế tiếp (`Right`) |
 | Giơ 4 ngón (trừ ngón cái) | Quay lại slide trước (`Left`) |
 | Ngón cái hướng lên / xuống | Tăng / giảm âm lượng Windows (`±5%`) |
-| Giơ ngón trỏ + ngón út | Vẽ trực tiếp lên màn hình thật (PowerPoint / Desktop) |
+| Giơ ngón trỏ + ngón út *(nháy 1 nhịp)* / **`F8`** | **Bật / Tắt Chế độ Bút vẽ**: khi bật, **1 ngón trỏ = Vẽ trực tiếp lên màn hình**, **2 ngón = Nhấc bút căn vị trí** |
 | Xòe cả 5 ngón (giữ `0.8s`) | Xóa toàn bộ nét vẽ trên màn hình |
 | Phím **`F9`** *(toàn cục)* | Khóa / mở tạm dừng khẩn cấp ngay cả khi PowerPoint đang Full-Screen |
 
