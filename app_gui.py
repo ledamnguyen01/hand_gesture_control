@@ -30,6 +30,7 @@ from gesture_logic import compute_features, classify_raw_gesture, GestureStabili
 from screen_overlay import ScreenOverlay
 from controllers import UnifiedController
 from ar_hud import ARHudOverlay
+from ml_classifier import MLGestureClassifier, TRAINABLE_GESTURES
 
 # Bắt buộc Light Mode toàn ứng dụng theo đặc tả DESIGN.md
 ctk.set_appearance_mode("light")
@@ -109,6 +110,7 @@ class HandGestureApp:
         self.stabilizer = GestureStabilizer(hold_sec=config.HOLD_DURATION_SEC)
         self.unified_ctrl = UnifiedController(overlay=self.overlay)
         self.ar_hud = ARHudOverlay()
+        self.ml_clf = MLGestureClassifier()
 
         # Trạng thái vận hành
         self.cap: cv2.VideoCapture | None = None
@@ -134,8 +136,16 @@ class HandGestureApp:
         self._last_badge_key: tuple | None = None
         self._current_badge_args: tuple[str, str, str | None] = ("OFF", "Camera tắt", None)
 
+        # Trạng thái thu thập mẫu ML trực tiếp từ webcam
+        self._ml_capture_label: str | None = None
+        self._ml_capture_remaining: int = 0
+        self._ml_win: ctk.CTkToplevel | None = None
+        self._ml_status_lbl: ctk.CTkLabel | None = None
+
         # Biến giao diện & tham chiếu widget
         self.prep_var = tk.StringVar(value="Mặc định (Ảnh gốc)")
+        self.profile_var = tk.StringVar(value="Tự do")
+        self.classifier_var = tk.StringVar(value="Luật hình học")
         self.ar_hud_var = tk.BooleanVar(value=True)
         self.desktop_hud_var = tk.BooleanVar(value=True)
         self.selected_brush = "Do"
@@ -147,6 +157,7 @@ class HandGestureApp:
         # Cửa sổ thanh nổi Mini Floating Bar (khởi tạo khi bấm Thu gọn)
         self.mini_win: tk.Toplevel | None = None
         self.mini_btn_draw: ctk.CTkButton | None = None
+        self.mini_btn_laser: ctk.CTkButton | None = None
         self.mini_btn_eraser: ctk.CTkButton | None = None
         self._drag_offset = (0, 0)
 
@@ -410,7 +421,63 @@ class HandGestureApp:
             command=self._on_hold_duration_change,
         )
         self.hold_slider.set(config.HOLD_DURATION_SEC)
-        self.hold_slider.pack(fill="x", padx=9, pady=(2, 8))
+        self.hold_slider.pack(fill="x", padx=9, pady=(2, 6))
+
+        # Chọn Profile ngữ cảnh (Tự do vs Thuyết trình) & Bộ nhận diện (Luật vs ML)
+        prof_row = ctk.CTkFrame(op_card, fg_color="transparent")
+        prof_row.pack(fill="x", padx=9, pady=(0, 6))
+        ctk.CTkLabel(
+            prof_row, text="Profile:", font=("Segoe UI", 11), text_color=PALETTE["muted"]
+        ).pack(side="left", padx=(0, 6))
+        self.profile_seg = ctk.CTkSegmentedButton(
+            prof_row,
+            values=["Tự do", "Thuyết trình"],
+            variable=self.profile_var,
+            height=26,
+            font=("Segoe UI", 11, "bold"),
+            selected_color=PALETTE["accent"],
+            selected_hover_color=PALETTE["accent_hover"],
+            unselected_color=PALETTE["soft"],
+            unselected_hover_color=PALETTE["soft_hover"],
+            text_color="#FFFFFF",
+            command=self._on_profile_change,
+        )
+        self.profile_seg.pack(side="right", fill="x", expand=True)
+
+        ml_row = ctk.CTkFrame(op_card, fg_color="transparent")
+        ml_row.pack(fill="x", padx=9, pady=(0, 8))
+        self.clf_menu = ctk.CTkOptionMenu(
+            ml_row,
+            variable=self.classifier_var,
+            values=["Luật hình học", "Học máy (ML)"],
+            height=26,
+            width=142,
+            corner_radius=8,
+            font=("Segoe UI", 11),
+            dropdown_font=("Segoe UI", 11),
+            fg_color="#F8FAFC",
+            button_color=PALETTE["soft_hover"],
+            button_hover_color=PALETTE["border_strong"],
+            text_color=PALETTE["ink"],
+            dropdown_fg_color=PALETTE["card"],
+            dropdown_text_color=PALETTE["ink"],
+            command=self._on_classifier_change,
+        )
+        self.clf_menu.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ctk.CTkButton(
+            ml_row,
+            text="Train ML",
+            width=76,
+            height=26,
+            corner_radius=8,
+            font=("Segoe UI", 11, "bold"),
+            fg_color=PALETTE["soft"],
+            hover_color=PALETTE["soft_hover"],
+            text_color=PALETTE["ink"],
+            border_width=1,
+            border_color=PALETTE["border_strong"],
+            command=self._open_ml_trainer,
+        ).pack(side="right")
 
         # Card 2: Cải thiện hình ảnh Camera (ứng dụng tiền xử lý Chương 2)
         prep_card = self._make_card(ctrl_col, "2. Cải thiện hình ảnh Camera", bottom_pad=6)
@@ -488,10 +555,27 @@ class HandGestureApp:
             btn.pack(side="left", padx=(0, 8))
             self.swatch_buttons[cname] = btn
 
+        self.btn_laser = ctk.CTkButton(
+            swatch_row,
+            text="Laser",
+            width=54,
+            height=26,
+            corner_radius=8,
+            font=("Segoe UI", 11, "bold"),
+            fg_color=PALETTE["soft"],
+            hover_color=PALETTE["red_tint"],
+            text_color=PALETTE["red"],
+            border_width=1,
+            border_color=PALETTE["border_strong"],
+            command=lambda: self._select_brush("Laser"),
+        )
+        self.btn_laser.pack(side="left", padx=(0, 6))
+        self.swatch_buttons["Laser"] = self.btn_laser
+
         self.btn_eraser = ctk.CTkButton(
             swatch_row,
             text="Tẩy",
-            width=74,
+            width=64,
             height=26,
             corner_radius=8,
             font=("Segoe UI", 11, "bold"),
@@ -751,6 +835,22 @@ class HandGestureApp:
             b.pack(side="left", padx=3)
             self.mini_swatch_buttons[cname] = b
 
+        self.mini_btn_laser = ctk.CTkButton(
+            inner,
+            text="Laser",
+            width=52,
+            height=26,
+            corner_radius=8,
+            font=("Segoe UI", 11, "bold"),
+            fg_color=PALETTE["soft"],
+            hover_color=PALETTE["red_tint"],
+            text_color=PALETTE["red"],
+            border_width=1,
+            border_color=PALETTE["border_strong"],
+            command=lambda: self._select_brush("Laser"),
+        )
+        self.mini_btn_laser.pack(side="left", padx=(4, 2))
+
         self.mini_btn_eraser = ctk.CTkButton(
             inner,
             text="Tẩy",
@@ -765,7 +865,7 @@ class HandGestureApp:
             border_color=PALETTE["border_strong"],
             command=self._toggle_eraser,
         )
-        self.mini_btn_eraser.pack(side="left", padx=(6, 3))
+        self.mini_btn_eraser.pack(side="left", padx=(2, 3))
 
         ctk.CTkButton(
             inner,
@@ -872,6 +972,7 @@ class HandGestureApp:
 
     def _sync_swatch_visuals(self) -> None:
         is_erasing = self.selected_brush == "Tay"
+        is_laser = self.selected_brush == "Laser"
         for cname, btn in self.swatch_buttons.items():
             if cname == "Tay":
                 if is_erasing:
@@ -890,11 +991,24 @@ class HandGestureApp:
                         fg_color=PALETTE["soft"],
                         text_color=PALETTE["ink"],
                     )
+            elif cname == "Laser":
+                btn.configure(
+                    border_width=2 if is_laser else 1,
+                    border_color=PALETTE["red"] if is_laser else PALETTE["border_strong"],
+                    fg_color=PALETTE["red_tint"] if is_laser else PALETTE["soft"],
+                )
             else:
                 btn.configure(border_width=3 if self.selected_brush == cname else 0)
 
         for cname, btn in self.mini_swatch_buttons.items():
             btn.configure(border_width=2 if self.selected_brush == cname else 0)
+
+        if self.mini_btn_laser is not None and self.mini_win is not None and self.mini_win.winfo_exists():
+            self.mini_btn_laser.configure(
+                border_width=2 if is_laser else 1,
+                border_color=PALETTE["red"] if is_laser else PALETTE["border_strong"],
+                fg_color=PALETTE["red_tint"] if is_laser else PALETTE["soft"],
+            )
 
         if self.mini_btn_eraser is not None and self.mini_win is not None and self.mini_win.winfo_exists():
             if is_erasing:
@@ -924,11 +1038,136 @@ class HandGestureApp:
             "Xanh duong": "Màu: Xanh dương",
             "Xanh la": "Màu: Xanh lá",
             "Vang": "Màu: Vàng",
+            "Laser": "Laser tự tan (0.6s)",
             "Tay": "Công cụ: Tẩy",
         }
         self.brush_label.configure(text=f"{label_map.get(name, name)} · 1 ngón vẽ | 2 ngón nhấc bút")
         self._sync_swatch_visuals()
         self._set_action_msg(f"Đã chọn bút vẽ: {label_map.get(name, name)}")
+
+    def _on_profile_change(self, val: str) -> None:
+        prof = "present" if val == "Thuyết trình" else "free"
+        self.unified_ctrl.set_profile(prof)
+        msg = "Profile Thuyết trình: đã khóa chuột, chỉ giữ Slide & Vẽ/Laser" if prof == "present" else "Profile Tự do: mở toàn bộ chức năng"
+        self._set_action_msg(msg)
+
+    def _on_classifier_change(self, val: str) -> None:
+        if val == "Học máy (ML)" and not self.ml_clf.is_ready():
+            messagebox.showinfo(
+                "Chưa có mô hình Học máy",
+                "Chưa tìm thấy file mô hình đã huấn luyện.\n"
+                "Hãy bấm nút 'Train ML' để ghi mẫu tay thật và huấn luyện RandomForest / MLP trước,\n"
+                "hoặc hệ thống sẽ tạm dùng Luật hình học.",
+            )
+            self.classifier_var.set("Luật hình học")
+            return
+        self.stabilizer.reset_counter()
+        self._set_action_msg(f"Đã chuyển bộ nhận diện sang: {val}")
+
+    def _open_ml_trainer(self) -> None:
+        """Mở cửa sổ thu thập mẫu 21 điểm mốc (42 chiều) & huấn luyện RandomForest / MLP."""
+        if self._ml_win is not None and self._ml_win.winfo_exists():
+            self._ml_win.focus()
+            return
+
+        win = ctk.CTkToplevel(self.root)
+        win.title("Thu thập mẫu & Huấn luyện Học máy (Chương 7)")
+        win.geometry("420x340")
+        win.configure(fg_color=PALETTE["bg"])
+        win.attributes("-topmost", True)
+        self._ml_win = win
+
+        card = ctk.CTkFrame(
+            win, fg_color=PALETTE["card"], corner_radius=12, border_width=1, border_color=PALETTE["border"]
+        )
+        card.pack(fill="both", expand=True, padx=12, pady=12)
+
+        ctk.CTkLabel(
+            card, text="Thu thập dữ liệu 21 điểm mốc (42 chiều)", font=("Segoe UI", 13, "bold"), text_color=PALETTE["ink"]
+        ).pack(anchor="w", padx=12, pady=(10, 6))
+
+        lbl_var = tk.StringVar(value=TRAINABLE_GESTURES[0])
+        model_var = tk.StringVar(value="RandomForest (nhanh, ổn định)")
+
+        row1 = ctk.CTkFrame(card, fg_color="transparent")
+        row1.pack(fill="x", padx=12, pady=4)
+        ctk.CTkLabel(row1, text="Nhãn cử chỉ:", font=("Segoe UI", 11), text_color=PALETTE["muted"]).pack(side="left")
+        ctk.CTkOptionMenu(
+            row1, variable=lbl_var, values=TRAINABLE_GESTURES, width=180, height=28,
+            fg_color=PALETTE["soft"], button_color=PALETTE["soft_hover"], text_color=PALETTE["ink"],
+            dropdown_fg_color=PALETTE["card"], dropdown_text_color=PALETTE["ink"],
+        ).pack(side="right")
+
+        row2 = ctk.CTkFrame(card, fg_color="transparent")
+        row2.pack(fill="x", padx=12, pady=4)
+        ctk.CTkLabel(row2, text="Thuật toán:", font=("Segoe UI", 11), text_color=PALETTE["muted"]).pack(side="left")
+        ctk.CTkOptionMenu(
+            row2, variable=model_var, values=["RandomForest (nhanh, ổn định)", "MLP Neural Net (góc nghiêng)"],
+            width=210, height=28, fg_color=PALETTE["soft"], button_color=PALETTE["soft_hover"],
+            text_color=PALETTE["ink"], dropdown_fg_color=PALETTE["card"], dropdown_text_color=PALETTE["ink"],
+        ).pack(side="right")
+
+        self._ml_status_lbl = ctk.CTkLabel(
+            card,
+            text=self._format_ml_summary(),
+            font=("Consolas", 11),
+            text_color=PALETTE["ink"],
+            fg_color=PALETTE["soft"],
+            corner_radius=8,
+            justify="left",
+            padx=10,
+            pady=8,
+        )
+        self._ml_status_lbl.pack(fill="x", padx=12, pady=10)
+
+        btn_row = ctk.CTkFrame(card, fg_color="transparent")
+        btn_row.pack(fill="x", padx=12, pady=(4, 10))
+        btn_row.grid_columnconfigure((0, 1), weight=1)
+
+        def _start_capture():
+            if not self.camera_running:
+                messagebox.showwarning("Chưa bật camera", "Hãy bấm 'Bật Camera' trước khi ghi mẫu tay.")
+                return
+            self._ml_capture_label = lbl_var.get()
+            self._ml_capture_remaining = 20
+            if self._ml_status_lbl is not None:
+                self._ml_status_lbl.configure(text=f"Đang ghi 20 mẫu cho {self._ml_capture_label}...")
+
+        def _run_train():
+            mtype = "mlp" if model_var.get().startswith("MLP") else "rf"
+            try:
+                info = self.ml_clf.train(model_type=mtype)
+                self.classifier_var.set("Học máy (ML)")
+                if self._ml_status_lbl is not None:
+                    self._ml_status_lbl.configure(
+                        text=(
+                            f"Train xong ({info['model_type'].upper()})!\n"
+                            f"Số mẫu: {info['num_samples']} | Số lớp: {info['num_classes']}\n"
+                            f"Độ chính xác: {info['accuracy']*100:.1f}%\n"
+                            "Đã tự động bật bộ nhận diện Học máy (ML)."
+                        )
+                    )
+            except Exception as exc:
+                messagebox.showerror("Lỗi huấn luyện ML", str(exc))
+
+        ctk.CTkButton(
+            btn_row, text="Ghi 20 mẫu tay", height=32, corner_radius=8,
+            font=("Segoe UI", 12, "bold"), fg_color=PALETTE["accent"], hover_color=PALETTE["accent_hover"],
+            text_color="#FFFFFF", command=_start_capture,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+
+        ctk.CTkButton(
+            btn_row, text="Train Model", height=32, corner_radius=8,
+            font=("Segoe UI", 12, "bold"), fg_color=PALETTE["green"], hover_color="#15803D",
+            text_color="#FFFFFF", command=_run_train,
+        ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+    def _format_ml_summary(self) -> str:
+        counts = self.ml_clf.get_sample_counts()
+        total = sum(counts.values())
+        acc_str = f"{self.ml_clf.last_accuracy*100:.1f}%" if self.ml_clf.last_accuracy is not None else "Chưa train"
+        top_items = ", ".join(f"{k}:{v}" for k, v in list(counts.items())[:4]) or "Chưa có dữ liệu"
+        return f"Tổng mẫu CSV: {total} | Model: {self.ml_clf.model_type.upper()} ({acc_str})\n{top_items}"
 
     def _sync_draw_mode_visuals(self) -> None:
         is_draw = self.unified_ctrl.draw_mode
@@ -1294,12 +1533,25 @@ class HandGestureApp:
         denoise_mode, light_mode = PREPROCESS_OPTIONS[self.prep_var.get()]
         frame_bgr, frame_rgb = preprocess_pipeline(raw_frame, denoise_mode, light_mode)
 
+        # Cập nhật hiệu ứng Laser tự tan (xóa dần các đoạn quá 0.6s)
+        self.overlay.tick_laser(0.6)
+
         landmarks_px = self.tracker.detect(frame_rgb)
         features = None
         raw_gesture = None
         if landmarks_px is not None:
+            # Nếu đang bật ghi mẫu ML -> lưu vector 42 chiều vào CSV
+            if self._ml_capture_remaining > 0 and self._ml_capture_label:
+                self.ml_clf.append_sample(self._ml_capture_label, landmarks_px)
+                self._ml_capture_remaining -= 1
+                if self._ml_capture_remaining == 0 and self._ml_status_lbl is not None and self._ml_win is not None and self._ml_win.winfo_exists():
+                    self._ml_status_lbl.configure(text=self._format_ml_summary())
+
             features = compute_features(landmarks_px)
-            raw_gesture = classify_raw_gesture(features, was_pinching=self._was_pinching)
+            if self.classifier_var.get() == "Học máy (ML)" and self.ml_clf.is_ready():
+                raw_gesture, _conf = self.ml_clf.predict(landmarks_px)
+            else:
+                raw_gesture = classify_raw_gesture(features, was_pinching=self._was_pinching)
         self._was_pinching = raw_gesture == "PINCH"
 
         res = self.stabilizer.update(
@@ -1380,6 +1632,7 @@ class HandGestureApp:
                 hold_ratio=hold_ratio,
                 volume_percent=vol_pct,
                 volume_dir=vol_dir,
+                profile=self.unified_ctrl.profile,
             )
 
         # Ghi sự kiện vào nhật ký HUD

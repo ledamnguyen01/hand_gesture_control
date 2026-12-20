@@ -18,3 +18,7 @@ Thumbs.db
 outputs/*.png
 outputs/*.jpg
 outputs/*.csv
+
+# User-recorded ML samples & local trained model binaries
+data/*.csv
+models/*.pkl

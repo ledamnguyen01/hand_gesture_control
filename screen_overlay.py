@@ -79,6 +79,8 @@ class ScreenOverlay:
         self._stroke_counter = 0
         self._stroke_tags: list[str] = []
         self._current_stroke_tag: str | None = None
+        # Danh sách các đoạn Laser tự tan: [(item_id, created_ts), ...]
+        self._laser_items: list[tuple[int, float]] = []
         self._hwnd: int = 0
         self._last_topmost_ts: float = 0.0
 
@@ -167,6 +169,7 @@ class ScreenOverlay:
         hold_ratio: float = 0.0,
         volume_percent: int | None = None,
         volume_dir: str = "",
+        profile: str = "free",
     ) -> None:
         """Cập nhật nội dung thẻ HUD nổi ngoài màn hình (hỗ trợ thanh tiến độ giữ lệnh & thanh âm lượng)."""
         if not self._hud_visible:
@@ -182,7 +185,7 @@ class ScreenOverlay:
         ratio_bucket = round(min(1.0, max(0.0, active_ratio)), 2)
         short_action = action_text[:34] if action_text else ""
         vol_key = (volume_percent, volume_dir) if (volume_percent is not None and volume_percent >= 0) else None
-        key = (status, gesture, short_action, ratio_bucket, draw_mode, vol_key)
+        key = (status, gesture, short_action, ratio_bucket, draw_mode, vol_key, profile)
         if key == self._last_hud_key:
             return
         self._last_hud_key = key
@@ -240,8 +243,12 @@ class ScreenOverlay:
             sub = short_action or "Đang hoạt động"
         else:
             color = "#94A3B8"
-            title = GESTURE_LABELS_VN.get(gesture, "Đang chờ cử chỉ...")
-            sub = short_action or "Nhấn F9 để tạm dừng nhanh"
+            if profile == "present":
+                title = "Thuyết trình · Đã khóa chuột"
+                sub = short_action or "Slide (3/4 ngón) · Vẽ/Laser (F8)"
+            else:
+                title = GESTURE_LABELS_VN.get(gesture, "Đang chờ cử chỉ...")
+                sub = short_action or "Nhấn F9 để tạm dừng nhanh"
 
         self.canvas.itemconfigure(self._hud_accent, fill=color)
         self.canvas.itemconfigure(self._hud_dot, fill=color)
@@ -319,6 +326,53 @@ class ScreenOverlay:
         if self._hud_visible:
             self.canvas.tag_raise("desktop_hud")
 
+    def draw_laser_segment(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        width: int = 6,
+        now: float | None = None,
+    ) -> None:
+        """Vẽ đoạn vệt Laser đỏ sáng tạm thời trên màn hình (tự mờ và biến mất sau ~0.6s)."""
+        now = time.monotonic() if now is None else now
+        item_id = self.canvas.create_line(
+            x1, y1, x2, y2,
+            fill="#FF2E2E",
+            width=max(4, width),
+            capstyle=tk.ROUND,
+            joinstyle=tk.ROUND,
+            tags="laser",
+        )
+        self._laser_items.append((item_id, now))
+        if self._hud_visible:
+            self.canvas.tag_raise("desktop_hud")
+
+    def tick_laser(self, ttl_sec: float = 0.6, now: float | None = None) -> None:
+        """Cập nhật độ mờ dần và tự động xóa các đoạn Laser đã quá hạn ttl_sec."""
+        if not self._laser_items:
+            return
+        now = time.monotonic() if now is None else now
+        alive: list[tuple[int, float]] = []
+        for item_id, created_at in self._laser_items:
+            age = now - created_at
+            if age >= ttl_sec:
+                self.canvas.delete(item_id)
+            else:
+                # Làm mảnh & nhạt màu dần ở nửa cuối thời gian sống trước khi biến mất
+                if age > ttl_sec * 0.65:
+                    self.canvas.itemconfigure(item_id, fill="#FCA5A5", width=2)
+                elif age > ttl_sec * 0.35:
+                    self.canvas.itemconfigure(item_id, fill="#F87171", width=4)
+                alive.append((item_id, created_at))
+        self._laser_items = alive
+
+    def clear_laser(self) -> None:
+        """Xóa ngay toàn bộ vệt Laser trên màn hình."""
+        self.canvas.delete("laser")
+        self._laser_items.clear()
+
     def undo_last_stroke(self) -> bool:
         """Hoàn tác (xóa) nét vẽ gần nhất trên màn hình. Trả về True nếu có nét để xóa."""
         self._current_stroke_tag = None
@@ -341,8 +395,9 @@ class ScreenOverlay:
         self.canvas.tag_raise(self._cursor_dot)
 
     def clear(self) -> None:
-        """Xóa toàn bộ nét vẽ trên màn hình."""
+        """Xóa toàn bộ nét vẽ và vệt Laser trên màn hình."""
         self.canvas.delete("stroke")
+        self.clear_laser()
         self._stroke_tags.clear()
         self._current_stroke_tag = None
         self.update_pen_indicator(None, None)

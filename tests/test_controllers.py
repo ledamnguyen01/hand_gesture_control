@@ -301,6 +301,29 @@ class TestUnifiedController(unittest.TestCase):
         uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "OPEN_PALM", now=10.95)
         self.assertEqual(ov.cleared, 0)
 
+    def test_presentation_profile_locks_mouse_but_keeps_slide_and_draw(self):
+        gui = MockGUI()
+        ov = MockOverlay()
+        uc = UnifiedController(overlay=ov, screen_size=(1920, 1080), gui_backend=gui, audio_endpoint=MockAudioEndpoint())
+
+        uc.set_profile("present")
+        # Ở profile Thuyết trình (khi chưa bật bút vẽ): rê chuột, pinch, cuộn phải bị khóa hoàn toàn
+        uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.70}, "ONE_FINGER", now=1.0)
+        uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.20}, "PINCH", now=1.1)
+        uc.handle_continuous({"index_tip": (320.0, 200.0), "pinch_dist": 0.70}, "TWO_FINGERS", now=1.2)
+        self.assertEqual(gui.events, [])
+
+        # Chuyển slide vẫn hoạt động bình thường
+        uc.handle_discrete("THREE_FINGERS")
+        self.assertEqual(gui.events, [("press", "right")])
+
+        # Bật bút vẽ -> vẽ được bằng 1 ngón ngay trong profile Thuyết trình
+        uc.handle_discrete("DRAW_SIGN")
+        self.assertTrue(uc.draw_mode)
+        uc.handle_continuous({"index_tip": (200.0, 200.0), "pinch_dist": 0.70}, "ONE_FINGER", now=2.0)
+        uc.handle_continuous({"index_tip": (300.0, 220.0), "pinch_dist": 0.70}, "ONE_FINGER", now=2.1)
+        self.assertEqual(len(ov.segments), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -281,6 +281,7 @@ class AirCanvasController:
         "Xanh duong": (255, 100, 0),
         "Xanh la": (0, 200, 0),
         "Vang": (0, 220, 255),
+        "Laser": (30, 30, 255),
         "Tay": (0, 0, 0),  # Tẩy bằng nét màu đen trùng nền canvas
     }
 
@@ -289,6 +290,7 @@ class AirCanvasController:
         "Xanh duong": "#0078FF",
         "Xanh la": "#00C850",
         "Vang": "#FFD200",
+        "Laser": "#FF2E2E",
         "Tay": "ERASE",
     }
 
@@ -393,11 +395,23 @@ class AirCanvasController:
         return f"Nhac but — can vi tri ({self.color_name})"
 
     def draw_on_screen(self, features: dict) -> str:
-        """Vẽ nét trực tiếp lên màn hình thật bằng cử chỉ DRAW_SIGN (trỏ + út)."""
+        """Vẽ nét trực tiếp (hoặc rọi tia Laser tự tan) lên màn hình thật bằng 1 ngón trỏ."""
         index_tip = features["index_tip"]
         sx, sy = self._map_to_screen(index_tip)
         hex_color = self.HEX_COLORS[self.color_name]
         thickness = self.eraser_thickness if self.color_name == "Tay" else self.brush_thickness
+
+        if self.color_name == "Laser":
+            if self.overlay is not None:
+                if self.prev_screen_point is None and hasattr(self.overlay, "bring_to_top"):
+                    self.overlay.bring_to_top()
+                if self.prev_screen_point is not None and hasattr(self.overlay, "draw_laser_segment"):
+                    self.overlay.draw_laser_segment(
+                        self.prev_screen_point[0], self.prev_screen_point[1], sx, sy, width=max(5, thickness)
+                    )
+                self.overlay.update_pen_indicator(sx, sy, hex_color)
+            self.prev_screen_point = (sx, sy)
+            return "Laser chi tro (tu tan 0.6s)"
 
         if self.overlay is not None:
             if self.prev_screen_point is None:
@@ -477,11 +491,18 @@ class UnifiedController:
         self.canvas_ctrl = AirCanvasController(overlay=overlay, screen_size=screen_size)
 
         self.draw_mode: bool = False
+        self.profile: str = "free"  # "free" (Tự do) | "present" (Thuyết trình: khóa chuột/click/cuộn)
         self.clear_hold_sec: float = config.CLEAR_HOLD_SEC
         self._clear_hold_start: float | None = None
         self._clear_fired: bool = False
         self.clear_progress_text: str | None = None
         self.clear_progress_ratio: float = 0.0
+
+    def set_profile(self, profile: str) -> None:
+        """Đặt profile ngữ cảnh ('free' hoặc 'present') và reset trạng thái tạm."""
+        if profile in ("free", "present"):
+            self.profile = profile
+            self.reset()
 
     def toggle_draw_mode(self) -> bool:
         """Bật / tắt Chế độ Bút vẽ (1 ngón vẽ, 2 ngón nhấc bút) và reset trạng thái tạm."""
@@ -531,6 +552,9 @@ class UnifiedController:
         if gesture in ("ONE_FINGER", "PINCH", "TWO_FINGERS"):
             self.canvas_ctrl.reset_stroke()
             self._reset_clear_hold()
+            if self.profile == "present":
+                self.mouse_ctrl.reset()
+                return "Che do Thuyet trinh (da khoa chuot)"
             return self.mouse_ctrl.handle(features, gesture, now=now)
 
         if gesture == "OPEN_PALM":
