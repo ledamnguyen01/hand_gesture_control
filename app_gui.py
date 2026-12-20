@@ -120,6 +120,7 @@ class HandGestureApp:
         # Biến giao diện & tham chiếu widget
         self.prep_var = tk.StringVar(value="Mặc định (Ảnh gốc)")
         self.selected_brush = "Do"
+        self._last_brush_color = "Do"
         self.swatch_buttons: dict[str, ctk.CTkButton] = {}
         self.mini_swatch_buttons: dict[str, ctk.CTkButton] = {}
         self.gesture_row_widgets: dict[str, tuple[ctk.CTkFrame, ctk.CTkLabel, ctk.CTkLabel]] = {}
@@ -392,7 +393,7 @@ class HandGestureApp:
             text_color=PALETTE["ink"],
             border_width=1,
             border_color=PALETTE["border_strong"],
-            command=lambda: self._select_brush("Tay"),
+            command=self._toggle_eraser,
         )
         self.btn_eraser.pack(side="right")
         self.swatch_buttons["Tay"] = self.btn_eraser
@@ -673,12 +674,20 @@ class HandGestureApp:
             btn.configure(border_width=2 if self.selected_brush == cname else 0)
 
     def _select_brush(self, name: str) -> None:
+        if name != "Tay":
+            self._last_brush_color = name
         self.selected_brush = name
         self.unified_ctrl.canvas_ctrl.set_color(name)
         label_map = {"Do": "Màu: Đỏ", "Xanh duong": "Màu: Xanh dương", "Xanh la": "Màu: Xanh lá", "Vang": "Màu: Vàng", "Tay": "Công cụ: Tẩy"}
         self.brush_label.configure(text=label_map.get(name, name))
         self._sync_swatch_visuals()
         self._set_action_msg(f"Đã chọn bút vẽ: {label_map.get(name, name)}")
+
+    def _toggle_eraser(self) -> None:
+        if self.selected_brush == "Tay":
+            self._select_brush(self._last_brush_color)
+        else:
+            self._select_brush("Tay")
 
     def _on_thickness_change(self, val: float) -> None:
         px = int(round(val))
@@ -752,25 +761,49 @@ class HandGestureApp:
         self.btn_cam.configure(text="Đang mở...", state="disabled")
         self._set_action_msg("Đang kết nối webcam (nếu Zalo/Zoom đang gọi video hãy tắt camera bên đó)...")
 
+        def _try_open(backend: int | None) -> cv2.VideoCapture | None:
+            cap_try = None
+            try:
+                if backend is None:
+                    cap_try = cv2.VideoCapture(config.CAMERA_INDEX)
+                else:
+                    cap_try = cv2.VideoCapture(config.CAMERA_INDEX, backend)
+                if cap_try is None or not cap_try.isOpened():
+                    if cap_try is not None:
+                        cap_try.release()
+                    return None
+                cap_try.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
+                cap_try.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
+                # Thử đọc tối đa 5 khung để chờ driver webcam ổn định sau khi release()
+                for _ in range(5):
+                    if self._closing:
+                        cap_try.release()
+                        return None
+                    ok_frame, _ = cap_try.read()
+                    if ok_frame:
+                        return cap_try
+                    time.sleep(0.08)
+                cap_try.release()
+                return None
+            except Exception:
+                if cap_try is not None:
+                    try:
+                        cap_try.release()
+                    except Exception:
+                        pass
+                return None
+
         def _open_worker():
             cap = None
-            ok_frame = False
-            try:
-                if sys.platform == "win32":
-                    cap = cv2.VideoCapture(config.CAMERA_INDEX, cv2.CAP_DSHOW)
-                else:
-                    cap = cv2.VideoCapture(config.CAMERA_INDEX)
-                if cap is not None and cap.isOpened():
-                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
-                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
-                    ok_frame, _ = cap.read()
-                if not ok_frame and cap is not None:
-                    cap.release()
-                    cap = None
-            except Exception:
+            backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF, None] if sys.platform == "win32" else [None]
+            for idx, backend in enumerate(backends):
+                if self._closing:
+                    break
+                if idx > 0:
+                    time.sleep(0.15)
+                cap = _try_open(backend)
                 if cap is not None:
-                    cap.release()
-                cap = None
+                    break
 
             if self._closing:
                 if cap is not None:
@@ -798,13 +831,10 @@ class HandGestureApp:
                 fg_color=PALETTE["accent"],
                 hover_color=PALETTE["accent_hover"],
             )
-            self.video_label.configure(
-                image=None,
-                text=(
-                    "Không thể mở webcam\n"
-                    "Camera có thể đang được ứng dụng khác (Zalo, Zoom, Meet...) sử dụng.\n"
-                    "Hãy tắt camera ở ứng dụng kia rồi bấm 'Bật Camera' lại."
-                ),
+            self._clear_video_image(
+                "Không thể mở webcam\n"
+                "Camera có thể đang được ứng dụng khác (Zalo, Zoom, Meet...) sử dụng.\n"
+                "Hãy tắt camera ở ứng dụng kia rồi bấm 'Bật Camera' lại."
             )
             self._update_status_badge("OFF", "Camera bận")
             self._set_action_msg("Không mở được webcam — đang bận bởi ứng dụng khác (Zalo/Zoom...)")
@@ -821,6 +851,14 @@ class HandGestureApp:
             hover_color=PALETTE["red_hover"],
         )
         self._update_frame()
+
+    def _clear_video_image(self, text: str) -> None:
+        """Xóa hẳn ảnh trên cả CTkLabel lẫn tkinter.Label bên trong (tránh giữ pyimage cũ)."""
+        self.video_label.configure(image=None, text=text)
+        try:
+            self.video_label._label.configure(image="")
+        except Exception:
+            pass
 
     def _stop_camera(self, reason: str | None = None) -> None:
         self.camera_running = False
@@ -844,9 +882,8 @@ class HandGestureApp:
             hover_color=PALETTE["accent_hover"],
         )
         self._current_ctk_img = None
-        self.video_label.configure(
-            image=None,
-            text=reason or "Camera đã tắt\nNhấn 'Bật Camera' ở bảng bên phải để khởi chạy",
+        self._clear_video_image(
+            reason or "Camera đã tắt\nNhấn 'Bật Camera' ở bảng bên phải để khởi chạy"
         )
         self._update_status_badge("OFF", "Camera tắt")
         self._highlight_gesture_row(None)
