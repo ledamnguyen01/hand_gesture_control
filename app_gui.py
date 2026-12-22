@@ -95,6 +95,55 @@ GESTURE_ROWS = [
 ]
 
 
+class LatestFrameCamera:
+    """
+    Luồng nền đọc webcam theo mô hình Producer–Consumer (giữ đúng 1 khung hình tươi nhất).
+    Tránh việc cap.read() chặn cứng luồng giao diện Tkinter 33–50 ms và loại bỏ độ trễ do dồn buffer cũ.
+    """
+
+    def __init__(self, cap: cv2.VideoCapture):
+        self._cap = cap
+        self._lock = threading.Lock()
+        self._frame = None
+        self._seq = 0
+        self._running = True
+        self.disconnected = False
+        self._thread = threading.Thread(target=self._reader_loop, daemon=True)
+        self._thread.start()
+
+    def _reader_loop(self) -> None:
+        fail_count = 0
+        while self._running:
+            ok, frame = self._cap.read()
+            if not ok or frame is None:
+                fail_count += 1
+                if fail_count >= 15:
+                    self.disconnected = True
+                    break
+                time.sleep(0.02)
+                continue
+            fail_count = 0
+            with self._lock:
+                self._frame = frame
+                self._seq += 1
+
+    def read_latest(self):
+        """Lấy khung hình mới nhất không chặn (< 0.01 ms). Trả về (frame, seq)."""
+        with self._lock:
+            if self._frame is None:
+                return None, self._seq
+            return self._frame.copy(), self._seq
+
+    def release(self) -> None:
+        self._running = False
+        if self._thread.is_alive():
+            self._thread.join(timeout=0.5)
+        try:
+            self._cap.release()
+        except Exception:
+            pass
+
+
 class HandGestureApp:
     """Ứng dụng desktop CustomTkinter (Light Mode) điều khiển máy tính bằng cử chỉ bàn tay."""
 
@@ -113,7 +162,8 @@ class HandGestureApp:
         self.ml_clf = MLGestureClassifier()
 
         # Trạng thái vận hành
-        self.cap: cv2.VideoCapture | None = None
+        self.cam_reader: LatestFrameCamera | None = None
+        self._last_frame_seq = 0
         self.camera_running = False
         self.camera_opening = False
         self._closing = False
@@ -121,7 +171,6 @@ class HandGestureApp:
         self._hotkey_after_id: str | None = None
         self._f8_was_down = False
         self._f9_was_down = False
-        self._read_fail_count = 0
         self._pending_count = 0
         self._was_pinching = False
         self._volume_hud_until: float = 0.0
@@ -1395,9 +1444,9 @@ class HandGestureApp:
             self._set_action_msg("Không mở được webcam — đang bận bởi ứng dụng khác (Zalo/Zoom...)")
             return
 
-        self.cap = cap
+        self.cam_reader = LatestFrameCamera(cap)
+        self._last_frame_seq = 0
         self.camera_running = True
-        self._read_fail_count = 0
         self._pending_count = 0
         self._was_pinching = False
         self.prev_time = time.perf_counter()
@@ -1427,12 +1476,9 @@ class HandGestureApp:
         self._pending_count = 0
         self._was_pinching = False
         self.overlay.set_hud_visible(False)
-        if self.cap is not None:
-            try:
-                self.cap.release()
-            except Exception:
-                pass
-            self.cap = None
+        if self.cam_reader is not None:
+            self.cam_reader.release()
+            self.cam_reader = None
         self.btn_cam.configure(
             text="Bật Camera",
             state="normal",
@@ -1516,19 +1562,20 @@ class HandGestureApp:
     # ------------------------------------------------------------------
     def _update_frame(self) -> None:
         self._after_id = None
-        if not self.camera_running or self.cap is None or self._closing:
+        if not self.camera_running or self.cam_reader is None or self._closing:
+            return
+
+        if self.cam_reader.disconnected:
+            self._stop_camera("Mất tín hiệu webcam (camera bị ngắt hoặc bị ứng dụng khác chiếm quyền).")
             return
 
         t_start = time.perf_counter()
-        ok, raw_frame = self.cap.read()
-        if not ok:
-            self._read_fail_count += 1
-            if self._read_fail_count >= 15:
-                self._stop_camera("Mất tín hiệu webcam (camera bị ngắt hoặc bị ứng dụng khác chiếm quyền).")
-                return
-            self._after_id = self.root.after(40, self._update_frame)
+        raw_frame, seq = self.cam_reader.read_latest()
+        if raw_frame is None or seq == self._last_frame_seq:
+            # Chưa có khung mới từ luồng webcam -> nhường CPU cho Windows & app khác
+            self._after_id = self.root.after(10, self._update_frame)
             return
-        self._read_fail_count = 0
+        self._last_frame_seq = seq
 
         denoise_mode, light_mode = PREPROCESS_OPTIONS[self.prep_var.get()]
         frame_bgr, frame_rgb = preprocess_pipeline(raw_frame, denoise_mode, light_mode)
@@ -1623,10 +1670,12 @@ class HandGestureApp:
             clear_hint = "BÚT VẼ · 1 ngón vẽ" if res.gesture == "ONE_FINGER" else "BÚT VẼ · Nhấc bút"
         self._update_status_badge(badge_status, res.gesture, custom_text=clear_hint)
         if self.desktop_hud_var.get():
+            # Loại bỏ tọa độ chuột (x, y) đổi từng pixel để giữ nguyên cache HUD (0 ms khi rê chuột)
+            hud_action = "Đang di chuyển con trỏ chuột" if action_msg.startswith("Re chuot") else action_msg
             self.overlay.update_hud(
                 badge_status,
                 res.gesture,
-                action_msg,
+                hud_action,
                 clear_ratio=clear_ratio,
                 draw_mode=draw_mode_on,
                 hold_ratio=hold_ratio,
@@ -1638,8 +1687,13 @@ class HandGestureApp:
         # Ghi sự kiện vào nhật ký HUD
         self.ar_hud.log_event(action_msg)
 
-        # Khi đang ở Mini Mode (trình chiếu PowerPoint), bỏ qua render ảnh webcam để tiết kiệm CPU
-        if not self.is_mini_mode:
+        # Chỉ render khung hình webcam khi cửa sổ chính thực sự đang mở (bỏ qua khi Mini Mode hoặc bấm Minimize '-')
+        try:
+            is_window_visible = (not self.is_mini_mode) and (self.root.state() == "normal")
+        except Exception:
+            is_window_visible = not self.is_mini_mode
+
+        if is_window_visible:
             self.last_frame_bgr = frame_bgr.copy()
             if self.ar_hud_var.get():
                 self.ar_hud.draw(
@@ -1667,9 +1721,9 @@ class HandGestureApp:
             self._highlight_gesture_row(raw_gesture if not self.is_paused else None)
             self._set_action_msg(action_msg)
 
-        # Hẹn giờ bù thời gian xử lý để đạt trần ~30-60 Hz mượt mà không cộng dồn 15 ms thừa
+        # Luôn chừa tối thiểu 12 ms cho Windows message queue (khớp nhịp webcam ~30 Hz, không bao giờ gây đơ UI)
         if self.camera_running and not self._closing:
-            delay_ms = max(1, 16 - int(latency_ms))
+            delay_ms = max(12, 33 - int(latency_ms))
             self._after_id = self.root.after(delay_ms, self._update_frame)
 
     def _on_close(self) -> None:
