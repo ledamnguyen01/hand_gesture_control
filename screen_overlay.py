@@ -282,7 +282,11 @@ class ScreenOverlay:
             pass
 
     def bring_to_top(self) -> None:
-        """Đẩy lớp phủ lên trên PowerPoint Full-Screen mà không cướp focus bàn phím."""
+        """Đẩy lớp phủ lên trên PowerPoint Full-Screen & HUD mà không cướp focus bàn phím."""
+        try:
+            self.win.lift()
+        except Exception:
+            pass
         if not self._hwnd:
             return
         try:

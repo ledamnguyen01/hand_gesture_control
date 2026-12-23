@@ -49,12 +49,17 @@ def _to_ascii_log(text: str) -> str:
 
 
 class ARHudOverlay:
-    """Bộ vẽ AR HUD kính mờ + khung xương phát sáng + dây cong Bezier trên khung webcam 640×480."""
+    """Bộ vẽ khung xương phát sáng tối giản (không dây Bezier) + vòng tiến độ giữ lệnh + log HUD."""
 
     def __init__(self, max_logs: int = 4):
         self._logs: deque[str] = deque(maxlen=max_logs)
         self._last_raw_event: str | None = None
         self._logs.append("hud ready // unified mode")
+
+    def get_recent_logs(self, count: int = 3) -> list[str]:
+        """Trả về tối đa `count` dòng log gần nhất để hiển thị trên bảng HUD kính mờ."""
+        items = list(self._logs)
+        return items[-count:]
 
     def log_event(self, event_text: str) -> None:
         """Ghi nhận sự kiện mới vào nhật ký cuộn của HUD (bỏ qua trùng lặp liên tiếp & rê chuột)."""
@@ -83,14 +88,15 @@ class ARHudOverlay:
         fps: float,
         clear_ratio: float = 0.0,
         brush_color_bgr: tuple[int, int, int] = (0, 0, 255),
+        draw_panel: bool = True,
     ) -> np.ndarray:
-        """Vẽ toàn bộ lớp AR HUD lên frame_bgr (sửa trực tiếp tại chỗ để tiết kiệm bộ nhớ)."""
+        """Vẽ khung xương tối giản, 4 góc ROI và (tùy chọn) bảng HUD kính mờ lên frame_bgr."""
         h, w = frame_bgr.shape[:2]
 
         # 1. Vẽ 4 góc đánh dấu vùng ROI mảnh nhẹ thay cho khung xám cứng
         x1, y1, x2, y2 = HandTracker.get_roi_rect(w, h)
         corner_len = 16
-        corner_col = (210, 220, 235)
+        corner_col = (225, 232, 240)
         for cx, cy, dx, dy in (
             (x1, y1, 1, 1),
             (x2, y1, -1, 1),
@@ -100,47 +106,36 @@ class ARHudOverlay:
             cv2.line(frame_bgr, (cx, cy), (cx + dx * corner_len, cy), corner_col, 1, cv2.LINE_AA)
             cv2.line(frame_bgr, (cx, cy), (cx, cy + dy * corner_len), corner_col, 1, cv2.LINE_AA)
 
-        # Tọa độ bảng HUD kính mờ gọn ở góc trên-phải (không che vùng trung tâm ROI)
-        px1, py1, px2, py2 = w - 232, 12, w - 12, 152
-
-        # 2. Nếu có bàn tay: vẽ dây cong Bezier vàng nối 5 đầu ngón tới bảng HUD + khung xương phát sáng
+        # 2. Nếu có bàn tay: vẽ khung xương mảnh phát sáng + chấm tròn gọn (KHÔNG vẽ dây nối Bezier)
         if landmarks_px is not None:
             glow_layer = frame_bgr.copy()
 
-            # 5 dây cong Bezier vàng mảnh nối từ đầu 5 ngón tay tới 5 cổng neo bên mép trái HUD
-            for i, tip_idx in enumerate(FINGERTIP_INDICES):
-                tx, ty = landmarks_px[tip_idx]
-                anchor_x = float(px1)
-                anchor_y = float(py1 + 34 + i * 22)
-                # Điểm điều khiển uốn cong tự nhiên xuống nhẹ giống sợi dây ánh sáng
-                ctrl_x = (tx + anchor_x) * 0.5
-                ctrl_y = max(ty, anchor_y) + 28.0 - i * 5.0
-                curve = quadratic_bezier_points((tx, ty), (ctrl_x, ctrl_y), (anchor_x, anchor_y))
-                cv2.polylines(glow_layer, [curve], False, (90, 205, 255), 1, cv2.LINE_AA)
-                # Điểm neo nhỏ trên mép trái khung HUD
-                cv2.circle(glow_layer, (int(anchor_x), int(anchor_y)), 2, (120, 220, 255), -1, cv2.LINE_AA)
-
-            # Khung xương bàn tay mảnh màu bạc sáng + vầng sáng quanh 5 đầu ngón
+            # Khung xương bàn tay mảnh màu bạc sáng
             for a, b in HAND_CONNECTIONS:
                 pa = (int(landmarks_px[a][0]), int(landmarks_px[a][1]))
                 pb = (int(landmarks_px[b][0]), int(landmarks_px[b][1]))
-                cv2.line(glow_layer, pa, pb, (215, 225, 235), 1, cv2.LINE_AA)
+                cv2.line(glow_layer, pa, pb, (225, 235, 245), 1, cv2.LINE_AA)
 
-            for tip_idx in FINGERTIP_INDICES:
-                pt = (int(landmarks_px[tip_idx][0]), int(landmarks_px[tip_idx][1]))
-                cv2.circle(glow_layer, pt, 8, (110, 210, 255), -1, cv2.LINE_AA)
+            # Vầng sáng dịu quanh 21 khớp (đầu ngón sáng hơn một chút)
+            for idx, (lx, ly) in enumerate(landmarks_px):
+                pt = (int(lx), int(ly))
+                if idx in FINGERTIP_INDICES:
+                    cv2.circle(glow_layer, pt, 7, (255, 235, 190), -1, cv2.LINE_AA)
+                else:
+                    cv2.circle(glow_layer, pt, 4, (215, 225, 240), -1, cv2.LINE_AA)
 
-            # Trộn lớp phát sáng (alpha = 0.55)
-            cv2.addWeighted(glow_layer, 0.55, frame_bgr, 0.45, 0, dst=frame_bgr)
+            # Trộn lớp phát sáng nhẹ (alpha = 0.48)
+            cv2.addWeighted(glow_layer, 0.48, frame_bgr, 0.52, 0, dst=frame_bgr)
 
-            # Tâm trắng sắc nét tại 5 đầu ngón + vòng màu bút khi đang vẽ DRAW_SIGN
-            for tip_idx in FINGERTIP_INDICES:
-                pt = (int(landmarks_px[tip_idx][0]), int(landmarks_px[tip_idx][1]))
-                cv2.circle(frame_bgr, pt, 3, (255, 255, 255), -1, cv2.LINE_AA)
+            # Tâm trắng sắc nét tại 21 khớp
+            for idx, (lx, ly) in enumerate(landmarks_px):
+                pt = (int(lx), int(ly))
+                radius = 3 if idx in FINGERTIP_INDICES else 2
+                cv2.circle(frame_bgr, pt, radius, (255, 255, 255), -1, cv2.LINE_AA)
 
             if gesture == "DRAW_SIGN":
                 p8 = (int(landmarks_px[8][0]), int(landmarks_px[8][1]))
-                cv2.circle(frame_bgr, p8, 11, brush_color_bgr, 2, cv2.LINE_AA)
+                cv2.circle(frame_bgr, p8, 10, brush_color_bgr, 2, cv2.LINE_AA)
 
             # Vòng tròn tiến độ quanh lòng bàn tay P9 khi đang giữ lệnh rời rạc hoặc giữ xòe 5 ngón xóa nét
             if clear_ratio > 0.0:
@@ -162,7 +157,11 @@ class ARHudOverlay:
                     cv2.LINE_AA,
                 )
 
-        # 3. Vẽ bảng HUD Terminal kính mờ ở góc trên-phải (chỉ blend đúng vùng cắt để tối ưu CPU)
+        # 3. Tùy chọn: vẽ bảng HUD Terminal kính mờ ở góc trên-phải (tắt khi dùng Fullscreen HUD thật)
+        if not draw_panel:
+            return frame_bgr
+
+        px1, py1, px2, py2 = w - 232, 12, w - 12, 152
         roi = frame_bgr[py1:py2, px1:px2]
         glass = np.full_like(roi, (22, 24, 30))
         cv2.addWeighted(glass, 0.56, roi, 0.44, 0, dst=roi)

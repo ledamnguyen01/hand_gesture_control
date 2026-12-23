@@ -31,7 +31,7 @@ PINCH_FREEZE_THRESHOLD = 0.46  # Vùng sắp chụm: đóng băng tọa độ ch
 
 # 5. Tham số tách luồng chống nhiễu (Hình 3.2)
 STABILITY_FRAMES = 4           # Số khung liên tiếp tối thiểu khi hold_sec = 0
-HOLD_DURATION_SEC = 1.0        # Thời gian giữ lệnh rời rạc (giây) trước khi kích hoạt (0.4–2.0s)
+HOLD_DURATION_SEC = 0.8        # Thời gian giữ lệnh rời rạc (giây) trước khi kích hoạt (0.4–2.0s)
 PENDING_GRACE_FRAMES = 5       # Số khung đệm bỏ qua nhiễu thoáng qua trước khi xả kéo thả / ngắt nét (~150 ms)
 COOLDOWN_SEC = 0.6             # Thời gian chờ giữa 2 lệnh rời rạc (0.5–0.8 giây)
 ESC_HOLD_SEC = 0.9             # Tham số dự phòng (không dùng trong chế độ thống nhất)

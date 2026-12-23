@@ -220,13 +220,13 @@ class GestureStabilizer:
             self._candidate_start = now
             self._stable_count = 1
 
-        # Tính tiến độ giữ theo thời gian (nếu hold_sec > 0) hoặc theo số khung ổn định
+        # Tính tiến độ giữ theo thời gian (chỉ hiển thị khi hold_sec > 0)
         held = now - (self._candidate_start if self._candidate_start is not None else now)
         if self.hold_sec > 0.0:
             progress = min(1.0, max(0.0, held / self.hold_sec))
             ready = (self._stable_count >= self.stability_frames) and (held >= self.hold_sec)
         else:
-            progress = min(1.0, self._stable_count / max(1, self.stability_frames))
+            progress = 0.0
             ready = self._stable_count >= self.stability_frames
 
         if not ready:
