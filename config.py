@@ -5,12 +5,14 @@ Khớp với các dải tham số trình bày trong báo cáo (Phần 2 & Phần
 
 # 1. Cấu hình khung hình webcam (Chương 1)
 CAMERA_INDEX = 0
+CAMERA_CAPTURE_WIDTH = 1280  # Ưu tiên mở webcam HD 16:9 cho màn hình Fullscreen sắc nét
+CAMERA_CAPTURE_HEIGHT = 720
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
 
-# Vùng quan tâm (ROI) co lề: (trái, trên, phải, dưới) theo pixel
-# Lề thoáng (~78% khung hình) giúp di tay thoải mái mà vẫn chạm sát được 4 góc màn hình
-ROI_MARGIN = (45, 35, 45, 55)
+# Vùng quan tâm (ROI) co lề: (trái, trên, phải, dưới) theo pixel cho khung 640x480
+# Lề trên/dưới 70 px đảm bảo kể cả khi crop 4:3 -> 16:9 (y in [60, 420]) vẫn thấy trọn 4 góc ROI
+ROI_MARGIN = (48, 70, 48, 70)
 
 # 2. Tham số tiền xử lý miền không gian (Chương 2)
 DENOISE_KSIZE = 5            # Kích thước cửa sổ lọc Gaussian / Median (số lẻ: 3 hoặc 5)
@@ -40,6 +42,7 @@ PENDING_GRACE_FRAMES = 5          # Số khung đệm bỏ qua nhiễu thoáng q
 COOLDOWN_SEC = 0.55               # Thời gian chờ giữa 2 lệnh rời rạc
 CLEAR_HOLD_SEC = 1.0              # Giữ xòe 5 ngón 1.0s để xóa sạch nét vẽ trên màn hình (tách riêng slider)
 DRAW_TOGGLE_HOLD_SEC = 1.2        # Giữ ký hiệu Trỏ + Út đủ 1.2s để Bật / Tắt chế độ Bút vẽ
+MINI_TOGGLE_HOLD_SEC = 1.2        # Giữ Nắm tay đủ 1.2s để Thu gọn / Mở rộng cửa sổ (vẫn ngắt chuột/bút ngay khi nắm)
 DRAG_HOLD_SEC = 0.35              # Giữ chụm > 0.35s để chuyển từ Click sang Kéo thả
 
 # 6. Tham số làm mượt con trỏ chuột (EMA + Dead-zone)

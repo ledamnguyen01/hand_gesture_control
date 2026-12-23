@@ -86,9 +86,14 @@ class MouseController:
                 return "Click trai"
         return None
 
-    def _map_and_smooth(self, index_tip: tuple[float, float]) -> tuple[float, float]:
+    def _map_and_smooth(
+        self, index_tip: tuple[float, float], frame_size: tuple[int, int] | None = None
+    ) -> tuple[float, float]:
         """Nội suy tọa độ P8 từ vùng ROI ra độ phân giải màn hình (kẹp biên an toàn) và lọc mượt EMA + dead-zone."""
-        x1, y1, x2, y2 = HandTracker.get_roi_rect()
+        if frame_size is not None:
+            x1, y1, x2, y2 = HandTracker.get_roi_rect(frame_size[0], frame_size[1])
+        else:
+            x1, y1, x2, y2 = HandTracker.get_roi_rect()
         min_x = SAFE_MARGIN_PX
         max_x = max(min_x, self.screen_w - 1 - SAFE_MARGIN_PX)
         min_y = SAFE_MARGIN_PX
@@ -155,7 +160,7 @@ class MouseController:
                 self._is_dragging = True
                 return "Bat dau keo tha"
             if self._is_dragging:
-                sx, sy = self._map_and_smooth(index_tip)
+                sx, sy = self._map_and_smooth(index_tip, features.get("frame_size"))
                 self._move_cursor(int(sx), int(sy))
                 return "Dang keo tha"
             return "Chum (dong bang)"
@@ -168,7 +173,7 @@ class MouseController:
                 or side_pinch_dist < config.SIDE_PINCH_FREEZE_THRESHOLD
             ):
                 return "Sap chum (dong bang con tro)"
-            sx, sy = self._map_and_smooth(index_tip)
+            sx, sy = self._map_and_smooth(index_tip, features.get("frame_size"))
             self._move_cursor(int(sx), int(sy))
             return f"Re chuot ({int(sx)}, {int(sy)})"
 
@@ -383,9 +388,14 @@ class AirCanvasController:
         cv2.imwrite(out_path, img_to_save)
         return out_path
 
-    def _map_to_screen(self, index_tip: tuple[float, float]) -> tuple[float, float]:
+    def _map_to_screen(
+        self, index_tip: tuple[float, float], frame_size: tuple[int, int] | None = None
+    ) -> tuple[float, float]:
         """Nội suy P8 từ ROI sang tọa độ màn hình thật và lọc mượt EMA."""
-        x1, y1, x2, y2 = HandTracker.get_roi_rect()
+        if frame_size is not None:
+            x1, y1, x2, y2 = HandTracker.get_roi_rect(frame_size[0], frame_size[1])
+        else:
+            x1, y1, x2, y2 = HandTracker.get_roi_rect()
         raw_x = float(np.interp(index_tip[0], [x1, x2], [0, self.screen_w - 1]))
         raw_y = float(np.interp(index_tip[1], [y1, y2], [0, self.screen_h - 1]))
         if self.ema_x is None or self.ema_y is None:
@@ -403,7 +413,7 @@ class AirCanvasController:
         if self.overlay is not None and hasattr(self.overlay, "end_stroke"):
             self.overlay.end_stroke()
 
-        sx, sy = self._map_to_screen(features["index_tip"])
+        sx, sy = self._map_to_screen(features["index_tip"], features.get("frame_size"))
         hex_color = self.HEX_COLORS[self.color_name]
         if self.overlay is not None:
             self.overlay.update_pen_indicator(sx, sy, hex_color)
@@ -412,7 +422,8 @@ class AirCanvasController:
     def draw_on_screen(self, features: dict) -> str:
         """Vẽ nét trực tiếp (hoặc rọi tia Laser tự tan) lên màn hình thật bằng 1 ngón trỏ."""
         index_tip = features["index_tip"]
-        sx, sy = self._map_to_screen(index_tip)
+        frame_size = features.get("frame_size")
+        sx, sy = self._map_to_screen(index_tip, frame_size)
         hex_color = self.HEX_COLORS[self.color_name]
         thickness = self.eraser_thickness if self.color_name == "Tay" else self.brush_thickness
 
@@ -448,7 +459,12 @@ class AirCanvasController:
         self.prev_screen_point = (sx, sy)
 
         # Vẽ song song lên canvas OpenCV (640x480) để phục vụ lưu dự phòng / minh họa bitwise C4
-        pt = (int(index_tip[0]), int(index_tip[1]))
+        if frame_size is not None and frame_size[0] > 0 and frame_size[1] > 0:
+            cx = int(index_tip[0] * self.width / frame_size[0])
+            cy = int(index_tip[1] * self.height / frame_size[1])
+            pt = (max(0, min(self.width - 1, cx)), max(0, min(self.height - 1, cy)))
+        else:
+            pt = (int(index_tip[0]), int(index_tip[1]))
         if self.prev_point is not None:
             cv2.line(self.canvas, self.prev_point, pt, self.brush_color, thickness, cv2.LINE_AA)
         self.prev_point = pt

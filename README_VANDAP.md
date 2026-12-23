@@ -11,7 +11,7 @@ hand_gesture_control/
 ├── screen_overlay.py           # Lớp phủ vẽ/Laser tự tan toàn màn hình xuyên chuột (WS_EX_LAYERED | WS_EX_TRANSPARENT) + Desktop HUD
 ├── ar_hud.py                   # Khung ROI 4 góc, khung xương bạc tối giản, vòng tiến độ giữ lệnh & log trên khung hình
 ├── controllers.py              # Chuột SetCursorPos+EMA, PowerPoint, Âm lượng Pycaw+OSD, AirCanvas bitwise (C4) & UnifiedController
-├── app_gui.py                  # Dark Frosted Glass HUD (preview 4:3 nét), LatestFrameCamera, Mini Bar (WS_EX_NOACTIVATE), F8/F9/F10
+├── app_gui.py                  # Fullscreen Dark Frosted Glass HUD (GDI StretchDIBits), LatestFrameCamera, Mini Bar, F8/F9/F10
 ├── evaluate.py                 # Công cụ đo thực nghiệm FPS, ms, độ lệch chuẩn rung con trỏ (Bảng 4.1–4.2)
 ├── demo_core.py                # Script kiểm thử nhanh pipeline lõi trên webcam
 └── tests/
@@ -23,7 +23,7 @@ hand_gesture_control/
 
 | Cử chỉ / Phím | Nhãn mã | Chức năng thực thi |
 | :--- | :--- | :--- |
-| Nắm tay (5 ngón gập) | `FIST` | Khóa toàn bộ lệnh ngay lập tức (`lock_on_fist=True`), reset EMA & ngắt nét vẽ |
+| Nắm tay (giữ `1.2s`) / **`F10`** | `FIST` | Thu gọn sang Mini Bar / Mở rộng cửa sổ chính *(ngắt kéo thả & nét vẽ ngay khi nắm)* |
 | Giơ 1 ngón trỏ | `ONE_FINGER` | Di chuyển con trỏ chuột (hoặc **Vẽ nét / Chiếu Laser** khi bật Bút vẽ) |
 | Chụm đầu cái + trỏ *(hoặc chạm cạnh đốt 2–3 ngón trỏ)* | `PINCH` | Click trái (`< 0.35s`) / Kéo thả (`≥ 0.35s`), có đóng băng tọa độ chống trượt click |
 | Giơ 2 ngón (trỏ + giữa) | `TWO_FINGERS` | Cuộn trang lên / xuống theo `Δy` (hoặc **Nhấc bút** căn vị trí khi bật Bút vẽ) |
@@ -58,7 +58,7 @@ python evaluate.py --mode jitter --seconds 5
 | `AutoPreprocessSelector` nhận biết tối/ngược sáng/nhiễu như thế nào và tránh bật nhầm `medianBlur` ra sao? | `preprocess.py` → `AutoPreprocessSelector.select()` | Đo `mean_y`, `std_y`, tỉ lệ vùng tối/chói (`backlit` có hysteresis vào/thoát riêng để khỏi giật) và tính sai phân `absdiff(Y, medianBlur(Y, 3))` **chỉ trên vùng phẳng** (lọc biên bằng gradient Sobel `< 35`) để không nhầm áo kẻ sọc hay chữ trên bảng thành nhiễu hạt. |
 | Khác nhau giữa `GaussianBlur` và `medianBlur` là gì? | `preprocess.py` → `apply_denoise()` | `GaussianBlur` là lọc tuyến tính trung bình có trọng số theo phân phối chuẩn (mịn nhiễu cảm biến); `medianBlur` là lọc phi tuyến lấy trung vị cửa sổ $k \times k$ (khử nhiễu muối tiêu tốt, ít mờ biên nhưng nặng CPU hơn nên chỉ bật khi thật sự có nhiễu xung). |
 | Cơ chế Side Pinch hoạt động thế nào và sao không xung đột với cuộn 2 ngón? | `gesture_logic.py` → `_point_to_segment_dist()`, `classify_raw_gesture()` | Tính khoảng cách hình học từ đầu ngón cái $P_4$ đến đoạn thẳng nối khớp đốt 2–3 ngón trỏ ($P_6P_7$), chuẩn hóa theo $S$, và chỉ kích hoạt khi ngón giữa đang gập (`fingers[2] == 0`) với ngưỡng chặt `0.22` kèm hysteresis `0.28` nên không đè lên `TWO_FINGERS`. |
-| Tại sao giữ nguyên `640×480` cho MediaPipe và hiển thị preview `4:3` (`≤ 960×720`) thay vì phóng `1920×1080`? | `hand_tracker.py`, `app_gui.py` → `_compute_preview_size()` | Giữ `640×480` giúp crop bàn tay sắc nét hơn khi đứng xa bục giảng 1,5–2 m; hiển thị đúng tỉ lệ `4:3` (`≤ 960×720`) giữ nguyên đủ 4 góc khung ROI, không bị cắt mất 25% khung hình và giảm khâu render `ImageTk.PhotoImage` từ ~57 ms xuống ~8–10 ms. |
+| Làm sao hiển thị camera Fullscreen 1920×1080 sắc nét mà không bị tụt FPS hay cắt mất khung ROI? | `hand_tracker.py`, `app_gui.py` → `Win32VideoBlitter.blit()`, `_crop_to_aspect()` | Ưu tiên thu webcam chuẩn HD `1280×720` (16:9) cho hiển thị và chạy MediaPipe ở `640×360` (tự lùi `640×480` với `ROI_MARGIN` 70 px trên/dưới nên crop 16:9 vẫn giữ đủ 4 góc ROI); dùng Win32 GDI `StretchDIBits` vẽ thẳng BGR24 lên cửa sổ chỉ tốn ~6–10 ms thay vì ~57 ms của `ImageTk.PhotoImage`. |
 | Làm sao vẽ đè lên PowerPoint mà vẫn click được slide bên dưới, và tia Laser tự tan thế nào? | `screen_overlay.py` → `_enable_click_through()`, `draw_laser_segment()`, `tick_laser()` | Tạo cửa sổ `Tkinter Toplevel` toàn màn hình không viền (`-topmost`, `-transparentcolor "#010101"`), gắn cờ Win32 `WS_EX_LAYERED \| WS_EX_TRANSPARENT` (có fail-safe tự ẩn nếu gắn cờ lỗi). Tia Laser lưu kèm mốc thời gian tạo và `tick_laser(0.6)` tự làm nhạt màu rồi xóa sau `0.6s`. |
 | 4 bước ghép mặt nạ `bitwise` (Chương 4) hoạt động thế nào? | `controllers.py` → `AirCanvasController.overlay_on_frame()` | (1) Đổi `canvas` sang ảnh xám → (2) `cv2.threshold` tạo `mask` → (3) Lọc nền `bg` bằng `bitwise_not` + `bitwise_and` và lọc riêng nét vẽ `fg` bằng `bitwise_and(mask)` (tránh viền mờ `LINE_AA` làm sai màu nền) → (4) `bitwise_or(bg, fg)` ghép lại; tẩy là vẽ màu `(0,0,0)` và luôn reset `prev_point = None` khi ngắt nét hoặc `PENDING`. |
 | Vì sao rê chuột mượt, không treo GUI và Mini Bar không làm mất focus PowerPoint? | `controllers.py` & `app_gui.py` | Dùng `LatestFrameCamera` đọc webcam trên luồng nền (chỉ giữ khung mới nhất, tránh dồn hàng đợi), di chuột bằng Win32 `SetCursorPos` (kẹp biên `5 px` chống `FAILSAFE`), lịch vòng lặp GUI `root.after()` tính bù thời gian xử lý, và gắn cờ Win32 `WS_EX_NOACTIVATE` cho Mini Floating Bar để bấm nút đổi màu/Laser/Tẩy/Undo mà không cướp focus PowerPoint. |

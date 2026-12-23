@@ -116,8 +116,14 @@ class HandTracker:
 
     @staticmethod
     def get_roi_rect(width: int = config.FRAME_WIDTH, height: int = config.FRAME_HEIGHT) -> tuple[int, int, int, int]:
-        """Trả về tọa độ (x1, y1, x2, y2) của vùng quan tâm ROI đã co lề."""
-        ml, mt, mr, mb = config.ROI_MARGIN
+        """Trả về tọa độ (x1, y1, x2, y2) của vùng quan tâm ROI đã co lề (tương thích cả 4:3 và 16:9)."""
+        if width == config.FRAME_WIDTH and height == config.FRAME_HEIGHT:
+            ml, mt, mr, mb = config.ROI_MARGIN
+            return (ml, mt, width - mr, height - mb)
+        ml = max(24, int(width * 0.075))
+        mr = max(24, int(width * 0.075))
+        mt = max(20, int(height * 0.08))
+        mb = max(24, int(height * 0.09))
         return (ml, mt, width - mr, height - mb)
 
     def draw_overlay(

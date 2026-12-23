@@ -38,7 +38,7 @@ SWP_NOACTIVATE = 0x0010
 GESTURE_LABELS_VN = {
     "NONE": "Chưa thấy bàn tay",
     "UNKNOWN": "Đang chuyển tay...",
-    "FIST": "Nắm tay · Khóa lệnh",
+    "FIST": "Nắm tay · Giữ 1.2s thu gọn/mở rộng",
     "ONE_FINGER": "1 ngón · Rê chuột",
     "PINCH": "Chụm · Click / Kéo thả",
     "TWO_FINGERS": "2 ngón · Cuộn trang",

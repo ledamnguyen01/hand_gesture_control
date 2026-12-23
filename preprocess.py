@@ -97,13 +97,19 @@ def preprocess_pipeline(
     frame_bgr: np.ndarray,
     denoise_mode: str = "none",
     light_mode: str = "none",
+    target_size: tuple[int, int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Chạy đầy đủ luồng tiền xử lý và trả về cặp (processed_bgr, processed_rgb).
+    - target_size: kích thước (width, height) mục tiêu; mặc định dùng (FRAME_WIDTH, FRAME_HEIGHT).
     - processed_bgr: dùng để vẽ overlay / hiển thị trên OpenCV hoặc Tkinter.
     - processed_rgb: đầu vào chuẩn màu RGB cho MediaPipe Hands.
     """
-    img = prepare_frame(frame_bgr)
+    if target_size is None:
+        w, h = config.FRAME_WIDTH, config.FRAME_HEIGHT
+    else:
+        w, h = target_size
+    img = prepare_frame(frame_bgr, width=w, height=h)
     img = apply_denoise(img, method=denoise_mode)
     img = apply_lighting(img, method=light_mode)
     img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)

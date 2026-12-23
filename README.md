@@ -30,13 +30,14 @@ Chạy kiểm thử tự động (không cần webcam):
 - **Tiền xử lý ảnh tự động (Chương 2):** `AutoPreprocessSelector` đo độ sáng, độ tương phản, ngược sáng (có hysteresis vào/thoát) và ước lượng nhiễu trên vùng phẳng (lọc biên Sobel để không kích nhầm trên nền kẻ sọc/chữ) rồi tự chọn `Ảnh gốc`, `Gaussian`, `Median`, `Gamma (tối/cháy sáng)` hoặc `CLAHE (kênh Y của YCrCb)`. Hỗ trợ chuyển sang chế độ thủ công để đối chứng.
 - **2 Profile theo ngữ cảnh:** `Đầy đủ` (Chuột + Slide + Loa + Vẽ/Laser) và `Thuyết trình` (khóa click/di chuyển chuột tránh bấm nhầm, chỉ giữ chuyển slide + âm lượng + bút vẽ/Laser).
 - **Vẽ trực tiếp & Laser Pointer tự tan trên màn hình thật:** `ScreenOverlay` trong suốt xuyên chuột (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) đè lên PowerPoint Full-Screen, có 4 màu bút, Laser tự tan sau `0.6s`, Tẩy, Hoàn tác (`Undo`) từng nét, Xóa toàn bộ và Lưu ảnh màn hình.
+- **Fullscreen Dark Frosted Glass HUD mượt mà:** Camera tràn toàn màn hình (ưu tiên HD `1280×720` 16:9, tự lùi `640×480` vẫn giữ trọn 4 góc khung ROI) kết hợp Win32 GDI `StretchDIBits` (`~6–10 ms/khung`) nên mượt và không bị tụt FPS.
 - **Mini Floating Bar không cướp focus:** Gắn cờ Win32 `WS_EX_NOACTIVATE` để đổi màu/Laser/Tẩy/Undo ngay trên slide PowerPoint mà không mất focus bàn phím; tự hiện Floating Desktop HUD khi thu gọn và ẩn khi mở cửa sổ chính.
 
 ## Bảng cử chỉ thống nhất
 
 | Cử chỉ | Nhãn mã | Chức năng |
 | :--- | :--- | :--- |
-| Nắm tay (5 ngón gập) | `FIST` | Khóa toàn bộ lệnh ngay lập tức, reset EMA & ngắt nét vẽ |
+| Nắm tay (giữ `1.2s`) / **`F10`** | `FIST` | **Thu gọn sang Mini Bar / Mở rộng** lại giao diện chính *(ngắt kéo thả & nét vẽ ngay từ khung đầu khi nắm)* |
 | Giơ 1 ngón trỏ | `ONE_FINGER` | Di chuyển con trỏ chuột (hoặc **Vẽ / Chiếu Laser** khi bật Bút vẽ) |
 | Chụm cái + trỏ *(hoặc chạm cạnh đốt 2–3 ngón trỏ)* | `PINCH` | Click trái (`< 0.35s`) / Kéo thả (`>= 0.35s`) |
 | Giơ 2 ngón (trỏ + giữa) | `TWO_FINGERS` | Cuộn trang lên / xuống (hoặc **Nhấc bút** căn vị trí khi bật Bút vẽ) |
