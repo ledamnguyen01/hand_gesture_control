@@ -4,9 +4,8 @@ Khớp với các dải tham số trình bày trong báo cáo (Phần 2 & Phần
 """
 
 # 1. Cấu hình khung hình webcam (Chương 1)
+# Dùng chuẩn 640x480 để đảm bảo 30 FPS ổn định trên mọi webcam laptop (tránh tụt về 10 FPS YUY2 ở 720p)
 CAMERA_INDEX = 0
-CAMERA_CAPTURE_WIDTH = 1280  # Ưu tiên mở webcam HD 16:9 cho màn hình Fullscreen sắc nét
-CAMERA_CAPTURE_HEIGHT = 720
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
 
@@ -46,6 +45,6 @@ MINI_TOGGLE_HOLD_SEC = 1.2        # Giữ Nắm tay đủ 1.2s để Thu gọn /
 DRAG_HOLD_SEC = 0.35              # Giữ chụm > 0.35s để chuyển từ Click sang Kéo thả
 
 # 6. Tham số làm mượt con trỏ chuột (EMA + Dead-zone)
-EMA_ALPHA = 0.38                  # Hệ số làm mượt EMA cho chuột (cân bằng giữa mượt và độ nhạy)
-DRAW_EMA_ALPHA = 0.55             # Hệ số EMA nhạy hơn cho bút vẽ để bám kịp nét khi di chuyển nhanh
-DEAD_ZONE_PX = 4.0                # Bỏ qua rung nhỏ dưới 3–5 pixel
+EMA_ALPHA = 0.42                  # Hệ số làm mượt EMA cho chuột (cân bằng giữa mượt và độ nhạy)
+DRAW_EMA_ALPHA = 0.58             # Hệ số EMA nhạy hơn cho bút vẽ để bám kịp nét khi di chuyển nhanh
+DEAD_ZONE_PX = 3.0                # Bỏ qua rung nhỏ dưới 3 pixel

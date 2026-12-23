@@ -24,7 +24,7 @@ import pyautogui
 from PIL import Image, ImageTk
 
 import config
-from preprocess import preprocess_pipeline, apply_denoise, apply_lighting, AutoPreprocessSelector
+from preprocess import preprocess_pipeline, AutoPreprocessSelector
 from hand_tracker import HandTracker
 from gesture_logic import compute_features, classify_raw_gesture, GestureStabilizer
 from screen_overlay import ScreenOverlay
@@ -1390,10 +1390,9 @@ class HandGestureApp:
                     if cap_try is not None:
                         cap_try.release()
                     return None
+                cap_try.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
+                cap_try.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
                 cap_try.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-                # Ưu tiên mở chuẩn HD 16:9 (1280x720) cho Fullscreen sắc nét; webcam không hỗ trợ sẽ tự lùi 640x480
-                cap_try.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_CAPTURE_WIDTH)
-                cap_try.set(cv2.CAP_PROP_FRAME_HEIGHT, config.CAMERA_CAPTURE_HEIGHT)
                 cap_try.set(cv2.CAP_PROP_FPS, 30)
                 cap_try.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 for _ in range(5):
@@ -1605,7 +1604,7 @@ class HandGestureApp:
         t_start = time.perf_counter()
         raw_frame, seq = self.cam_reader.read_latest()
         if raw_frame is None or seq == self._last_frame_seq:
-            self._after_id = self.root.after(8, self._update_frame)
+            self._after_id = self.root.after(1, self._update_frame)
             return
         self._last_frame_seq = seq
 
@@ -1634,10 +1633,7 @@ class HandGestureApp:
             is_filtered = (denoise_mode != "none") or (light_mode != "none")
             self._update_filter_info(f"Thủ công: {selected_prep}", is_filtered=is_filtered)
 
-        raw_h, raw_w = raw_frame.shape[:2]
-        is_widescreen_hd = (raw_w >= 1000) and ((raw_w / max(raw_h, 1)) > 1.55)
-        proc_size = (640, 360) if is_widescreen_hd else (config.FRAME_WIDTH, config.FRAME_HEIGHT)
-
+        proc_size = (config.FRAME_WIDTH, config.FRAME_HEIGHT)
         frame_bgr, frame_rgb = preprocess_pipeline(raw_frame, denoise_mode, light_mode, target_size=proc_size)
 
         landmarks_px = self.tracker.detect(frame_rgb)
@@ -1803,37 +1799,15 @@ class HandGestureApp:
             win_h = max(240, self.video_label.winfo_height() or self.screen_h)
             hud_gesture = "DRAW_SIGN" if (draw_mode_on and res.gesture == "ONE_FINGER") else res.gesture
 
-            if is_widescreen_hd:
-                # Hiển thị trực tiếp khung HD 1280x720 (sắc nét, đúng 16:9, không cắt ROI)
-                disp_bgr = cv2.flip(raw_frame, 1)
-                if denoise_mode != "none":
-                    disp_bgr = apply_denoise(disp_bgr, method=denoise_mode)
-                if light_mode != "none":
-                    disp_bgr = apply_lighting(disp_bgr, method=light_mode)
-                sx = disp_bgr.shape[1] / proc_size[0]
-                sy = disp_bgr.shape[0] / proc_size[1]
-                scaled_lms = (
-                    [(lx * sx, ly * sy) for lx, ly in landmarks_px] if landmarks_px is not None else None
-                )
-                self.ar_hud.draw(
-                    frame_bgr=disp_bgr,
-                    landmarks_px=scaled_lms,
-                    gesture=hud_gesture,
-                    clear_ratio=max(clear_ratio, hold_ratio),
-                    brush_color_bgr=self.unified_ctrl.canvas_ctrl.brush_color,
-                )
-                view_bgr = _crop_to_aspect(disp_bgr, win_w, win_h)
-            else:
-                # Webcam 640x480: vẽ 4 góc ROI (y in [70..410]) rồi cắt vừa 16:9 (y in [60..420]) -> vẫn thấy đủ 4 góc ROI
-                self.ar_hud.draw(
-                    frame_bgr=frame_bgr,
-                    landmarks_px=landmarks_px,
-                    gesture=hud_gesture,
-                    clear_ratio=max(clear_ratio, hold_ratio),
-                    brush_color_bgr=self.unified_ctrl.canvas_ctrl.brush_color,
-                )
-                view_bgr = _crop_to_aspect(frame_bgr, win_w, win_h)
-
+            # Vẽ 4 góc ROI (y in [70..410]) + khung xương rồi cắt vừa 16:9 (y in [60..420]) -> thấy trọn 4 góc ROI
+            self.ar_hud.draw(
+                frame_bgr=frame_bgr,
+                landmarks_px=landmarks_px,
+                gesture=hud_gesture,
+                clear_ratio=max(clear_ratio, hold_ratio),
+                brush_color_bgr=self.unified_ctrl.canvas_ctrl.brush_color,
+            )
+            view_bgr = _crop_to_aspect(frame_bgr, win_w, win_h)
             self._draw_top_left_pill(view_bgr, badge_status, res.gesture, self._fps_ema, self._last_total_ms)
 
             if not self._video_text_cleared:
@@ -1857,8 +1831,8 @@ class HandGestureApp:
         self._last_total_ms = total_ms
 
         if self.camera_running and not self._closing:
-            delay_ms = max(8, 33 - int(total_ms))
-            self._after_id = self.root.after(delay_ms, self._update_frame)
+            # Dùng after(1) để bắt kịp mọi khung 30 FPS (33.3 ms) mà không bị trễ thêm 15.6 ms của timer Windows
+            self._after_id = self.root.after(1, self._update_frame)
 
     def _on_close(self) -> None:
         self._closing = True
