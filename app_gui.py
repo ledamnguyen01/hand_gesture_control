@@ -90,10 +90,10 @@ BRUSH_SWATCHES = [
 ]
 
 GESTURE_ROWS = [
-    ("FIST", "Nắm tay", "Khóa lệnh"),
-    ("ONE_FINGER", "1 ngón trỏ", "Di chuyển chuột"),
+    ("FIST", "Nắm tay (1.2s)", "Thu gọn / Mở rộng"),
+    ("ONE_FINGER", "1 ngón trỏ", "Di chuyển chuột / Vẽ"),
     ("PINCH", "Chụm cái + trỏ", "Click / Kéo thả"),
-    ("TWO_FINGERS", "2 ngón", "Cuộn trang"),
+    ("TWO_FINGERS", "2 ngón", "Cuộn trang / Nhấc bút"),
     ("SLIDE", "3 / 4 ngón", "Slide kế / trước"),
     ("VOLUME", "Cái lên / xuống", "Âm lượng ±5%"),
     ("DRAW_SIGN", "Trỏ + Út (3s / F8)", "Bật/Tắt bút vẽ"),
@@ -188,7 +188,11 @@ class HandGestureApp:
         self.tracker = HandTracker()
         self.stabilizer = GestureStabilizer(
             hold_sec=config.HOLD_DURATION_SEC,
-            gesture_hold_secs={"DRAW_SIGN": config.DRAW_TOGGLE_HOLD_SEC},
+            gesture_hold_secs={
+                "DRAW_SIGN": config.DRAW_TOGGLE_HOLD_SEC,
+                "FIST": config.MINI_TOGGLE_HOLD_SEC,
+            },
+            lock_on_fist=False,
         )
         self.unified_ctrl = UnifiedController(overlay=self.overlay)
         self.ar_hud = ARHudOverlay(max_logs=4)
@@ -210,6 +214,7 @@ class HandGestureApp:
         self._last_render_ts: float = 0.0
         self._was_pinching = False
         self._draw_sign_armed = True
+        self._mini_sign_armed = True
         self._last_filter_info = None
         self._volume_hud_until: float = 0.0
         self.is_paused = False
@@ -387,52 +392,22 @@ class HandGestureApp:
         )
         scroll.pack(fill="both", expand=True, padx=4, pady=(0, 4))
 
-        # Hàng nút chính: Bật/Tắt Cam · Tạm dừng · Thu gọn
+        # Nút chính: Bật / Tắt Cam (Thu gọn / Mở rộng dùng cử chỉ Nắm tay 1.2s)
         btn_row = ctk.CTkFrame(scroll, fg_color="transparent")
         btn_row.pack(fill="x", padx=8, pady=(0, 6))
-        btn_row.grid_columnconfigure((0, 1, 2), weight=1)
 
         self.btn_cam = ctk.CTkButton(
             btn_row,
             text="Bật Cam",
-            height=30,
+            height=32,
             corner_radius=7,
-            font=("Segoe UI", 11, "bold"),
+            font=("Segoe UI", 12, "bold"),
             fg_color=PALETTE["accent"],
             hover_color=PALETTE["accent_hover"],
             text_color="#FFFFFF",
             command=self._toggle_camera,
         )
-        self.btn_cam.grid(row=0, column=0, sticky="ew", padx=(0, 3))
-
-        self.btn_pause = ctk.CTkButton(
-            btn_row,
-            text="Tạm dừng",
-            height=30,
-            corner_radius=7,
-            font=("Segoe UI", 11, "bold"),
-            fg_color=PALETTE["surface"],
-            hover_color=PALETTE["surface_hover"],
-            text_color=PALETTE["ink"],
-            border_width=1,
-            border_color=PALETTE["divider"],
-            command=self._toggle_pause,
-        )
-        self.btn_pause.grid(row=0, column=1, sticky="ew", padx=3)
-
-        ctk.CTkButton(
-            btn_row,
-            text="Thu gọn",
-            height=30,
-            corner_radius=7,
-            font=("Segoe UI", 11, "bold"),
-            fg_color=PALETTE["surface"],
-            hover_color=PALETTE["surface_hover"],
-            text_color=PALETTE["ink"],
-            border_width=1,
-            border_color=PALETTE["divider"],
-            command=self._enter_mini_mode,
-        ).grid(row=0, column=2, sticky="ew", padx=(3, 0))
+        self.btn_cam.pack(fill="x")
 
         self._add_divider(scroll)
 
@@ -635,8 +610,6 @@ class HandGestureApp:
         h, w = frame_bgr.shape[:2]
         if self.is_paused or status == "PAUSED":
             dot_col, text = PALETTE["amber_bgr"], f"PAUSED  |  {fps:4.1f} FPS  ·  {latency_ms:4.1f} ms"
-        elif gesture == "FIST":
-            dot_col, text = PALETTE["red_bgr"], f"LOCKED · FIST  |  {fps:4.1f} FPS  ·  {latency_ms:4.1f} ms"
         elif status == "CONTINUOUS":
             dot_col, text = PALETTE["green_bgr"], f"ACTIVE · {gesture}  |  {fps:4.1f} FPS  ·  {latency_ms:4.1f} ms"
         elif status == "TRIGGERED":
@@ -726,6 +699,7 @@ class HandGestureApp:
         for widget in (bar, inner):
             widget.bind("<ButtonPress-1>", self._start_drag_mini)
             widget.bind("<B1-Motion>", self._do_drag_mini)
+            widget.bind("<Double-Button-1>", lambda _e: self._exit_mini_mode())
 
         self.mini_swatch_buttons.clear()
         for cname, _lbl, hex_col, hover_col in BRUSH_SWATCHES:
@@ -741,35 +715,8 @@ class HandGestureApp:
                 border_color=PALETTE["ink"],
                 command=lambda n=cname: self._select_brush(n),
             )
-            b.pack(side="left", padx=3)
+            b.pack(side="left", padx=4)
             self.mini_swatch_buttons[cname] = b
-
-        self.mini_btn_pause = ctk.CTkButton(
-            inner,
-            text="Tạm dừng",
-            width=74,
-            height=26,
-            corner_radius=8,
-            font=("Segoe UI", 11, "bold"),
-            fg_color=PALETTE["surface"],
-            hover_color=PALETTE["surface_hover"],
-            text_color=PALETTE["ink"],
-            command=self._toggle_pause,
-        )
-        self.mini_btn_pause.pack(side="left", padx=3)
-
-        ctk.CTkButton(
-            inner,
-            text="Mở rộng",
-            width=72,
-            height=26,
-            corner_radius=8,
-            font=("Segoe UI", 11, "bold"),
-            fg_color=PALETTE["accent"],
-            hover_color=PALETTE["accent_hover"],
-            text_color="#FFFFFF",
-            command=self._exit_mini_mode,
-        ).pack(side="left", padx=(4, 0))
 
         self.mini_win = win
         self._sync_swatch_visuals()
@@ -1107,34 +1054,7 @@ class HandGestureApp:
         self._set_action_msg(f"Đã lưu: {out}")
 
     def _sync_pause_visuals(self) -> None:
-        if self.is_paused:
-            self.btn_pause.configure(
-                text="Tiếp tục",
-                fg_color=PALETTE["amber_tint"],
-                hover_color="#4D3D1C",
-                text_color=PALETTE["amber_text"],
-                border_color=PALETTE["amber"],
-            )
-            if self.mini_win is not None and self.mini_win.winfo_exists():
-                self.mini_btn_pause.configure(
-                    text="Tiếp tục",
-                    fg_color=PALETTE["amber_tint"],
-                    text_color=PALETTE["amber_text"],
-                )
-        else:
-            self.btn_pause.configure(
-                text="Tạm dừng",
-                fg_color=PALETTE["surface"],
-                hover_color=PALETTE["surface_hover"],
-                text_color=PALETTE["ink"],
-                border_color=PALETTE["divider"],
-            )
-            if self.mini_win is not None and self.mini_win.winfo_exists():
-                self.mini_btn_pause.configure(
-                    text="Tạm dừng",
-                    fg_color=PALETTE["surface"],
-                    text_color=PALETTE["ink"],
-                )
+        pass
 
     def _on_toggle_desktop_hud(self) -> None:
         show = bool(self.desktop_hud_var.get()) and self.camera_running
@@ -1321,8 +1241,6 @@ class HandGestureApp:
             dot, bg, fg, txt = PALETTE["muted"], PALETTE["surface"], PALETTE["muted"], f"OFF · {gesture}"
         elif status == "PAUSED" or self.is_paused:
             dot, bg, fg, txt = PALETTE["amber"], PALETTE["amber_tint"], PALETTE["amber_text"], "PAUSED · Tạm dừng"
-        elif gesture == "FIST":
-            dot, bg, fg, txt = PALETTE["red"], PALETTE["red_tint"], "#FCA5A5", "LOCKED · Nắm tay"
         elif gesture == "DRAW_SIGN":
             dot, bg, fg, txt = PALETTE["amber"], PALETTE["amber_tint"], PALETTE["amber_text"], "DRAWING · Đang vẽ"
         elif custom_text:
@@ -1448,6 +1366,8 @@ class HandGestureApp:
         self._was_pinching = raw_gesture == "PINCH"
         if raw_gesture != "DRAW_SIGN":
             self._draw_sign_armed = True
+        if raw_gesture != "FIST":
+            self._mini_sign_armed = True
 
         res = self.stabilizer.update(
             raw_gesture=raw_gesture,
@@ -1496,6 +1416,10 @@ class HandGestureApp:
                     held_s = res.hold_progress * config.DRAW_TOGGLE_HOLD_SEC
                     next_lbl = "tắt" if self.unified_ctrl.draw_mode else "bật"
                     action_msg = f"Giữ Trỏ+Út ({held_s:.1f}/{config.DRAW_TOGGLE_HOLD_SEC:.1f}s) để {next_lbl} vẽ"
+                elif res.gesture == "FIST" and self._mini_sign_armed and res.hold_progress > 0.0:
+                    held_s = res.hold_progress * config.MINI_TOGGLE_HOLD_SEC
+                    next_lbl = "mở rộng" if self.is_mini_mode else "thu gọn"
+                    action_msg = f"Giữ nắm tay ({held_s:.1f}/{config.MINI_TOGGLE_HOLD_SEC:.1f}s) để {next_lbl}"
             elif features is not None:
                 self._lost_hand_frames = 0
                 self._pending_count = 0
@@ -1509,6 +1433,17 @@ class HandGestureApp:
                             self._sync_draw_mode_visuals()
                         else:
                             action_msg = "Thả Trỏ + Út để hoàn tất chuyển chế độ"
+                    elif res.gesture == "FIST":
+                        if self._mini_sign_armed:
+                            self._mini_sign_armed = False
+                            if self.is_mini_mode:
+                                self._exit_mini_mode()
+                                action_msg = "Đã mở rộng giao diện"
+                            else:
+                                self._enter_mini_mode()
+                                action_msg = "Đã thu gọn (nắm tay 1.2s để mở lại)"
+                        else:
+                            action_msg = "Thả nắm tay để hoàn tất"
                     else:
                         action_msg = self.unified_ctrl.handle_discrete(res.gesture)
                         if res.gesture in ("THUMB_UP", "THUMB_DOWN"):
@@ -1531,7 +1466,11 @@ class HandGestureApp:
         clear_ratio = 0.0 if self.is_paused else self.unified_ctrl.clear_progress_ratio
         hold_ratio = (
             0.0
-            if (self.is_paused or (res.gesture == "DRAW_SIGN" and not self._draw_sign_armed))
+            if (
+                self.is_paused
+                or (res.gesture == "DRAW_SIGN" and not self._draw_sign_armed)
+                or (res.gesture == "FIST" and not self._mini_sign_armed)
+            )
             else (res.hold_progress if res.status == "PENDING" else 0.0)
         )
         draw_mode_on = self.unified_ctrl.draw_mode

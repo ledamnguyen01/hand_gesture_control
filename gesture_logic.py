@@ -210,6 +210,7 @@ class GestureStabilizer:
         cooldown_sec: float = config.COOLDOWN_SEC,
         hold_sec: float = 0.0,
         gesture_hold_secs: dict[str, float] | None = None,
+        lock_on_fist: bool = True,
     ):
         self.stability_frames = stability_frames
         self.cooldown_sec = cooldown_sec
@@ -217,6 +218,7 @@ class GestureStabilizer:
         self.gesture_hold_secs: dict[str, float] = {
             k: max(0.0, float(v)) for k, v in (gesture_hold_secs or {}).items()
         }
+        self.lock_on_fist = bool(lock_on_fist)
         self._candidate_gesture: str | None = None
         self._candidate_start: float | None = None
         self._stable_count: int = 0
@@ -242,8 +244,8 @@ class GestureStabilizer:
             self.reset_counter()
             return StabilizerResult(status="LOCKED", gesture="NONE", should_reset=True)
 
-        # Nhánh 2: Cử chỉ Nắm tay -> khóa lệnh chung & reset EMA / prev_point
-        if raw_gesture == "FIST":
+        # Nhánh 2: Cử chỉ Nắm tay -> khóa lệnh chung (chỉ khi lock_on_fist=True; nếu False thì đi nhánh rời rạc)
+        if self.lock_on_fist and raw_gesture == "FIST":
             self.reset_counter()
             return StabilizerResult(status="LOCKED", gesture="FIST", should_reset=True)
 

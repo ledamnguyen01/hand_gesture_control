@@ -41,6 +41,7 @@ COOLDOWN_SEC = 0.6             # Thời gian chờ giữa 2 lệnh rời rạc (
 ESC_HOLD_SEC = 0.9             # Tham số dự phòng (không dùng trong chế độ thống nhất)
 CLEAR_HOLD_SEC = 1.0           # Giữ xòe 5 ngón ~1.0s để xóa sạch nét vẽ trên màn hình
 DRAW_TOGGLE_HOLD_SEC = 3.0     # Giữ ký hiệu Trỏ + Út đủ 3.0s để Bật / Tắt chế độ Bút vẽ
+MINI_TOGGLE_HOLD_SEC = 1.2     # Giữ nắm tay (FIST) đủ 1.2s để Thu gọn / Mở rộng giao diện
 DRAG_HOLD_SEC = 0.35         # Giữ chụm > 0.35s để chuyển từ Click sang Kéo thả
 
 # 6. Tham số làm mượt con trỏ chuột (EMA + Dead-zone)

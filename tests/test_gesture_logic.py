@@ -227,6 +227,23 @@ class TestFeatureAndGesture(unittest.TestCase):
         }
         self.assertNotEqual(classify_raw_gesture(feats_closing_fist, was_pinching=False), "PINCH")
 
+    def test_fist_as_discrete_toggle_when_lock_disabled(self):
+        st = GestureStabilizer(
+            stability_frames=3,
+            cooldown_sec=0.5,
+            hold_sec=0.0,
+            gesture_hold_secs={"FIST": 1.2},
+            lock_on_fist=False,
+        )
+        st.update("FIST", now=10.0)
+        st.update("FIST", now=10.4)
+        r_mid = st.update("FIST", now=10.6)
+        self.assertEqual(r_mid.status, "PENDING")
+        self.assertAlmostEqual(r_mid.hold_progress, 0.5, places=2)
+        r_done = st.update("FIST", now=11.25)
+        self.assertEqual(r_done.status, "TRIGGERED")
+        self.assertEqual(r_done.gesture, "FIST")
+
 
 class TestGestureStabilizer(unittest.TestCase):
     def test_fist_and_pause_lock_and_reset(self):

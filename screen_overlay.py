@@ -34,7 +34,7 @@ SWP_NOACTIVATE = 0x0010
 GESTURE_LABELS_VN = {
     "NONE": "Chưa thấy bàn tay",
     "UNKNOWN": "Đang chuyển tay...",
-    "FIST": "Nắm tay · Khóa lệnh",
+    "FIST": "Nắm tay · Thu gọn / Mở rộng",
     "ONE_FINGER": "1 ngón · Rê chuột",
     "PINCH": "Chụm · Click / Kéo thả",
     "TWO_FINGERS": "2 ngón · Cuộn trang",
@@ -207,7 +207,7 @@ class ScreenOverlay:
             color = "#D97706"
             title = "Đang tạm dừng (F9 mở lại)"
             sub = short_action or "Nhấn F9 để mở lại"
-        elif gesture == "FIST":
+        elif status == "LOCKED" and gesture == "FIST":
             color = "#DC2626"
             title = "Nắm tay · Khóa lệnh"
             sub = short_action or "Đang khóa toàn bộ lệnh"
