@@ -14,12 +14,8 @@ env/
 .DS_Store
 Thumbs.db
 
-# Generated outputs (Air Canvas saves, evaluation logs)
+# Generated outputs & auto-downloaded MediaPipe task model
 outputs/*.png
 outputs/*.jpg
 outputs/*.csv
-
-# User-recorded ML samples & local trained model binaries
-data/*.csv
-models/*.pkl
-models/*.task
+models/hand_landmarker.task

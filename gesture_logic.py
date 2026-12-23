@@ -126,18 +126,18 @@ def classify_raw_gesture(features: dict, was_pinching: bool = False) -> str:
     side_pinch_dist = features.get("side_pinch_dist", pinch_dist)
     thumb_dir = features["thumb_dir"]
 
-    # 1. Chụm ngón cái vào đầu ngón trỏ (P8) hoặc chạm dọc từ đốt 2 ngón trỏ (P6–P7–P8)
-    # Khi MỚI vào PINCH bắt buộc ngón trỏ đang duỗi (fingers[1] == 1) để khi nắm tay (FIST) không bao giờ nhận nhầm click.
-    # Khi ĐANG giữ chụm (was_pinching=True) vẫn giữ hysteresis để không bị FIST nuốt mất lúc kéo thả.
+    # 1. Chụm ngón cái vào đầu ngón trỏ (P8) hoặc chạm dọc từ đốt 2 ngón trỏ (P6–P7–P8).
+    # - Chạm cạnh đốt 2–3 (side_pinch_dist) BẮT BUỘC ngón giữa đang gập (fingers[2] == 0) để tuyệt đối không nhận nhầm khi cuộn 2 ngón (TWO_FINGERS).
+    # - Khi MỚI vào PINCH bắt buộc ngón trỏ đang duỗi (fingers[1] == 1) để khi nắm tay (FIST) không nhận nhầm click.
     if fingers[3:] == [0, 0]:
         if was_pinching and (
             pinch_dist < config.PINCH_RELEASE_THRESHOLD
-            or (fingers[1] == 1 and side_pinch_dist < config.SIDE_PINCH_RELEASE_THRESHOLD)
+            or (fingers[1] == 1 and fingers[2] == 0 and side_pinch_dist < config.SIDE_PINCH_RELEASE_THRESHOLD)
         ):
             return "PINCH"
         if fingers[1] == 1 and (
             pinch_dist < config.PINCH_THRESHOLD
-            or side_pinch_dist < config.SIDE_PINCH_THRESHOLD
+            or (fingers[2] == 0 and side_pinch_dist < config.SIDE_PINCH_THRESHOLD)
         ):
             return "PINCH"
 

@@ -1,9 +1,6 @@
 """
-ar_hud.py — Lớp hiển thị AR HUD bán trong suốt & hiệu ứng dây cung Bezier cho khung hình webcam.
-Ứng dụng thuần OpenCV + NumPy (không dùng engine 3D nặng):
-  - Phép trộn Alpha Blending (cv2.addWeighted): I_out = alpha * I_hud + (1 - alpha) * I_frame.
-  - Đường cong Bezier bậc 2: B(t) = (1 - t)^2 * P0 + 2(1 - t)t * P1 + t^2 * P2 nối 5 đầu ngón tay tới bảng HUD.
-  - Vòng tròn tiến độ (cv2.ellipse) quanh lòng bàn tay khi giữ xòe 5 ngón (0.8s) để xóa toàn bộ nét vẽ.
+ar_hud.py — Lớp vẽ khung xương bàn tay tối giản, 4 góc ROI, vòng tiến độ giữ lệnh và nhật ký sự kiện.
+Ứng dụng thuần OpenCV, vẽ trực tiếp tại chỗ (không copy/blend toàn khung) để đạt FPS cao trên CPU.
 """
 
 from collections import deque
@@ -16,28 +13,9 @@ from hand_tracker import HAND_CONNECTIONS, HandTracker
 
 FINGERTIP_INDICES = (4, 8, 12, 16, 20)
 
-# Tọa độ tham số t cố định [0..1] (16 bước) tính sẵn 1 lần để vẽ Bezier cực nhanh
-_BEZIER_T = np.linspace(0.0, 1.0, 16, dtype=np.float32)[:, None]
-_BEZIER_W0 = (1.0 - _BEZIER_T) ** 2
-_BEZIER_W1 = 2.0 * (1.0 - _BEZIER_T) * _BEZIER_T
-_BEZIER_W2 = _BEZIER_T ** 2
-
-
-def quadratic_bezier_points(
-    p0: tuple[float, float],
-    p1: tuple[float, float],
-    p2: tuple[float, float],
-) -> np.ndarray:
-    """Tính tập điểm đường cong Bezier bậc 2 (shape N×1×2 kiểu int32 cho cv2.polylines)."""
-    a = np.array(p0, dtype=np.float32)
-    b = np.array(p1, dtype=np.float32)
-    c = np.array(p2, dtype=np.float32)
-    pts = _BEZIER_W0 * a + _BEZIER_W1 * b + _BEZIER_W2 * c
-    return pts.astype(np.int32).reshape((-1, 1, 2))
-
 
 def _to_ascii_log(text: str) -> str:
-    """Chuẩn hóa chuỗi log sang ASCII ngắn gọn để cv2.putText hiển thị sắc nét không lỗi dấu."""
+    """Chuẩn hóa chuỗi log sang ASCII ngắn gọn để hiển thị đồng nhất trên HUD."""
     repl = str.maketrans(
         "àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ"
         "ÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ",
@@ -49,7 +27,7 @@ def _to_ascii_log(text: str) -> str:
 
 
 class ARHudOverlay:
-    """Bộ vẽ khung xương phát sáng tối giản (không dây Bezier) + vòng tiến độ giữ lệnh + log HUD."""
+    """Bộ vẽ khung xương trắng bạc tối giản + 4 góc ROI + vòng tròn tiến độ giữ lệnh + log HUD."""
 
     def __init__(self, max_logs: int = 4):
         self._logs: deque[str] = deque(maxlen=max_logs)
@@ -68,7 +46,6 @@ class ARHudOverlay:
         ascii_msg = _to_ascii_log(event_text)
         if not ascii_msg:
             return
-        # Không spam log từng pixel khi đang rê chuột hoặc đang chờ
         lower = ascii_msg.lower()
         if lower.startswith(("re chuot", "dang cho", "khong phat hien", "giu 2 ngon")):
             return
@@ -82,18 +59,14 @@ class ARHudOverlay:
         self,
         frame_bgr: np.ndarray,
         landmarks_px: list[tuple[float, float]] | None,
-        features: dict | None,
-        status: str,
         gesture: str,
-        fps: float,
         clear_ratio: float = 0.0,
         brush_color_bgr: tuple[int, int, int] = (0, 0, 255),
-        draw_panel: bool = True,
     ) -> np.ndarray:
-        """Vẽ khung xương tối giản, 4 góc ROI và (tùy chọn) bảng HUD kính mờ lên frame_bgr."""
+        """Vẽ 4 góc ROI, khung xương bàn tay tối giản và vòng tròn tiến độ giữ lệnh lên frame_bgr."""
         h, w = frame_bgr.shape[:2]
 
-        # 1. Vẽ 4 góc đánh dấu vùng ROI mảnh nhẹ thay cho khung xám cứng
+        # 1. Vẽ 4 góc đánh dấu vùng ROI mảnh nhẹ
         x1, y1, x2, y2 = HandTracker.get_roi_rect(w, h)
         corner_len = 16
         corner_col = (225, 232, 240)
@@ -106,7 +79,7 @@ class ARHudOverlay:
             cv2.line(frame_bgr, (cx, cy), (cx + dx * corner_len, cy), corner_col, 1, cv2.LINE_AA)
             cv2.line(frame_bgr, (cx, cy), (cx, cy + dy * corner_len), corner_col, 1, cv2.LINE_AA)
 
-        # 2. Nếu có bàn tay: vẽ trực tiếp khung xương mảnh + chấm tròn gọn (không copy/blend toàn khung để tối đa FPS)
+        # 2. Vẽ khung xương mảnh + đầu ngón tay gọn
         if landmarks_px is not None:
             for a, b in HAND_CONNECTIONS:
                 pa = (int(landmarks_px[a][0]), int(landmarks_px[a][1]))
@@ -125,7 +98,7 @@ class ARHudOverlay:
                 p8 = (int(landmarks_px[8][0]), int(landmarks_px[8][1]))
                 cv2.circle(frame_bgr, p8, 10, brush_color_bgr, 2, cv2.LINE_AA)
 
-            # Vòng tròn tiến độ quanh lòng bàn tay P9 khi đang giữ lệnh rời rạc hoặc giữ xòe 5 ngón xóa nét
+            # 3. Vòng tròn tiến độ quanh lòng bàn tay P9 khi giữ lệnh rời rạc hoặc giữ xòe 5 ngón xóa nét
             if clear_ratio > 0.0:
                 center = (int(landmarks_px[9][0]), int(landmarks_px[9][1]))
                 angle = int(360 * min(1.0, max(0.0, clear_ratio)))
@@ -144,63 +117,5 @@ class ARHudOverlay:
                     1,
                     cv2.LINE_AA,
                 )
-
-        # 3. Tùy chọn: vẽ bảng HUD Terminal kính mờ ở góc trên-phải (tắt khi dùng Fullscreen HUD thật)
-        if not draw_panel:
-            return frame_bgr
-
-        px1, py1, px2, py2 = w - 232, 12, w - 12, 152
-        roi = frame_bgr[py1:py2, px1:px2]
-        glass = np.full_like(roi, (22, 24, 30))
-        cv2.addWeighted(glass, 0.56, roi, 0.44, 0, dst=roi)
-        cv2.rectangle(frame_bgr, (px1, py1), (px2, py2), (215, 222, 232), 1, cv2.LINE_AA)
-
-        # Dòng tiêu đề + FPS
-        cv2.putText(
-            frame_bgr,
-            f"gesture-hud // {fps:4.1f}fps",
-            (px1 + 8, py1 + 16),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.39,
-            (95, 200, 255),
-            1,
-            cv2.LINE_AA,
-        )
-
-        # Dòng trạng thái theo dõi bàn tay
-        if status == "LOCKED" or gesture == "FIST":
-            st_txt, st_col = f"[!!] locked: {gesture}", (110, 120, 255)
-        elif landmarks_px is not None:
-            st_txt, st_col = f"[ok] {gesture}", (130, 235, 160)
-        else:
-            st_txt, st_col = "[--] waiting hand", (185, 192, 202)
-
-        cv2.putText(
-            frame_bgr, st_txt[:27], (px1 + 8, py1 + 33),
-            cv2.FONT_HERSHEY_SIMPLEX, 0.40, st_col, 1, cv2.LINE_AA,
-        )
-
-        # Dòng thông số đặc trưng Chương 6 (S, d_norm, 5 bit ngón)
-        if features is not None:
-            bits = "".join(str(b) for b in features["fingers"])
-            feat_txt = f"S={int(features['palm_size'])}px d={features['pinch_dist']:.2f} [{bits}]"
-        else:
-            feat_txt = "S=---  d=----  [-----]"
-        cv2.putText(
-            frame_bgr, feat_txt, (px1 + 8, py1 + 49),
-            cv2.FONT_HERSHEY_SIMPLEX, 0.36, (215, 222, 232), 1, cv2.LINE_AA,
-        )
-
-        # Đường kẻ phân cách
-        cv2.line(frame_bgr, (px1 + 8, py1 + 57), (px2 - 8, py1 + 57), (120, 130, 145), 1)
-
-        # 4 dòng nhật ký lệnh cuộn gần nhất
-        for idx, line in enumerate(self._logs):
-            ly = py1 + 74 + idx * 17
-            col = (240, 244, 248) if idx == len(self._logs) - 1 else (185, 195, 208)
-            cv2.putText(
-                frame_bgr, line, (px1 + 8, ly),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.35, col, 1, cv2.LINE_AA,
-            )
 
         return frame_bgr

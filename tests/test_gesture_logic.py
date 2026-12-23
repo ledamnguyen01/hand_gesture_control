@@ -147,6 +147,16 @@ class TestPreprocess(unittest.TestCase):
         self.assertEqual((d, l), ("none", "none"))
         self.assertIn("Ảnh gốc", lbl)
 
+    def test_auto_preprocess_ignores_clean_striped_texture(self):
+        """Ảnh sạch có sọc mảnh 2 px (như áo kẻ sọc/chữ bảng) KHÔNG được kích hoạt nhầm Median/Gaussian."""
+        sel = AutoPreprocessSelector(check_interval_sec=0.5)
+        striped = np.full((240, 320, 3), 100, dtype=np.uint8)
+        for col in range(0, 320, 4):
+            striped[:, col : col + 2] = 180
+        d, l, _ = sel.select(striped, now=1.0, force=True)
+        self.assertEqual(d, "none")
+        self.assertEqual(l, "none")
+
 
 class TestFeatureAndGesture(unittest.TestCase):
     def test_scale_and_rotation_invariance_in_pixel_space(self):
@@ -226,6 +236,16 @@ class TestFeatureAndGesture(unittest.TestCase):
             "thumb_dir": "neutral",
         }
         self.assertNotEqual(classify_raw_gesture(feats_closing_fist, was_pinching=False), "PINCH")
+
+    def test_side_pinch_does_not_conflict_with_two_finger_scroll(self):
+        """Khi giơ 2 ngón cuộn (fingers[2]=1) mà ngón cái khép cạnh đốt 2 ngón trỏ -> phải nhận TWO_FINGERS, không nhận PINCH."""
+        feats_scroll = {
+            "fingers": [0, 1, 1, 0, 0],
+            "pinch_dist": 0.65,
+            "side_pinch_dist": 0.12,
+            "thumb_dir": "neutral",
+        }
+        self.assertEqual(classify_raw_gesture(feats_scroll, was_pinching=False), "TWO_FINGERS")
 
     def test_fist_as_discrete_toggle_when_lock_disabled(self):
         st = GestureStabilizer(

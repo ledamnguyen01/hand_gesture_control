@@ -61,6 +61,7 @@ class MockOverlay:
         self.screen_w = screen_w
         self.screen_h = screen_h
         self.segments = []
+        self.laser_segments = []
         self.strokes = []
         self._current_stroke = None
         self.indicators = []
@@ -84,6 +85,9 @@ class MockOverlay:
         if self._current_stroke is None:
             self.begin_stroke()
         self._current_stroke.append(seg)
+
+    def draw_laser_segment(self, x1, y1, x2, y2, width=8):
+        self.laser_segments.append((x1, y1, x2, y2, width))
 
     def undo_last_stroke(self):
         self._current_stroke = None
@@ -221,6 +225,13 @@ class TestAirCanvasController(unittest.TestCase):
         ac.draw_on_screen({"index_tip": (80.0, 60.0)})
         self.assertEqual(ov.segments[-1][4], "ERASE")
         self.assertEqual(int(ac.canvas[40, 50, 2]), 0)
+
+        # Chế độ Laser gọi draw_laser_segment (tự tan trên ScreenOverlay) chứ không vẽ vĩnh viễn
+        ac.set_color("Laser")
+        ac.reset_stroke()
+        ac.draw_on_screen({"index_tip": (30.0, 30.0)})
+        ac.draw_on_screen({"index_tip": (90.0, 70.0)})
+        self.assertEqual(len(ov.laser_segments), 1)
 
 
 class TestUnifiedController(unittest.TestCase):

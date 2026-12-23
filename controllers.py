@@ -256,30 +256,28 @@ class VolumeController:
 
         cur = float(self._endpoint.GetMasterVolumeLevelScalar())
         if gesture == "THUMB_UP":
+            target_val = min(1.0, cur + self.step)
             if self._show_os_osd:
                 # Đặt trước +3% bằng Pycaw rồi nhấn 1 phím cứng (+2%) -> tổng đúng +5% & hiện OSD Windows
                 pre_val = min(1.0, cur + max(0.0, self.step - 0.02))
                 self._endpoint.SetMasterVolumeLevelScalar(pre_val, None)
                 self._trigger_windows_volume_key(self.VK_VOLUME_UP)
-                pct = self.get_level_percent()
             else:
-                new_val = min(1.0, cur + self.step)
-                self._endpoint.SetMasterVolumeLevelScalar(new_val, None)
-                pct = int(round(new_val * 100))
+                self._endpoint.SetMasterVolumeLevelScalar(target_val, None)
+            pct = int(round(target_val * 100))
             self.last_volume_percent = pct
             self.last_volume_dir = "up"
             return f"Tang am luong -> {pct}%"
 
         if gesture == "THUMB_DOWN":
+            target_val = max(0.0, cur - self.step)
             if self._show_os_osd:
                 pre_val = max(0.0, cur - max(0.0, self.step - 0.02))
                 self._endpoint.SetMasterVolumeLevelScalar(pre_val, None)
                 self._trigger_windows_volume_key(self.VK_VOLUME_DOWN)
-                pct = self.get_level_percent()
             else:
-                new_val = max(0.0, cur - self.step)
-                self._endpoint.SetMasterVolumeLevelScalar(new_val, None)
-                pct = int(round(new_val * 100))
+                self._endpoint.SetMasterVolumeLevelScalar(target_val, None)
+            pct = int(round(target_val * 100))
             self.last_volume_percent = pct
             self.last_volume_dir = "down"
             return f"Giam am luong -> {pct}%"

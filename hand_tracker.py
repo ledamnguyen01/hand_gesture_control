@@ -88,24 +88,20 @@ class HandTracker:
 
     def detect(self, frame_rgb: np.ndarray) -> list[tuple[float, float]] | None:
         """
-        Phát hiện bàn tay trên ảnh RGB và trả về 21 tọa độ pixel [(x0, y0), ..., (x20, y20)].
-        Trả về None nếu không thấy bàn tay trong khung hình.
+        Phát hiện bàn tay trên ảnh RGB (giữ nguyên độ phân giải 640×480 để bắt tốt bàn tay ở xa)
+        và trả về 21 tọa độ pixel [(x0, y0), ..., (x20, y20)]. Trả về None nếu không thấy tay.
         """
+        if frame_rgb is None or frame_rgb.ndim != 3 or frame_rgb.shape[2] != 3:
+            return None
         h, w, _ = frame_rgb.shape
-        # Giảm kích thước đầu vào MediaPipe xuống 384px ngang để tăng ~2x FPS trên CPU
-        # (tọa độ landmark chuẩn hóa [0..1] nên khi nhân lại w, h vẫn giữ nguyên hệ 640x480)
-        if w > 384:
-            infer_rgb = cv2.resize(frame_rgb, (384, max(1, int(h * 384 / w))), interpolation=cv2.INTER_LINEAR)
-        else:
-            infer_rgb = frame_rgb
 
         if not self._use_tasks:
-            results = self._hands.process(infer_rgb)
+            results = self._hands.process(frame_rgb)
             if not results.multi_hand_landmarks:
                 return None
             hand_lms = results.multi_hand_landmarks[0].landmark
         else:
-            rgb_contig = np.ascontiguousarray(infer_rgb, dtype=np.uint8)
+            rgb_contig = np.ascontiguousarray(frame_rgb, dtype=np.uint8)
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_contig)
             ts_ms = max(int(time.monotonic() * 1000), self._last_timestamp_ms + 1)
             self._last_timestamp_ms = ts_ms

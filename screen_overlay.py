@@ -12,11 +12,15 @@ Nâng cấp:
 """
 
 import ctypes
+import logging
 import os
+import sys
 import time
 import tkinter as tk
 from datetime import datetime
 from PIL import ImageGrab
+
+logger = logging.getLogger(__name__)
 
 # Mã màu khóa trong suốt (gần đen nhưng không trùng màu vẽ chuẩn)
 TRANSPARENT_KEY = "#010101"
@@ -34,7 +38,7 @@ SWP_NOACTIVATE = 0x0010
 GESTURE_LABELS_VN = {
     "NONE": "Chưa thấy bàn tay",
     "UNKNOWN": "Đang chuyển tay...",
-    "FIST": "Nắm tay · Thu gọn / Mở rộng",
+    "FIST": "Nắm tay · Khóa lệnh",
     "ONE_FINGER": "1 ngón · Rê chuột",
     "PINCH": "Chụm · Click / Kéo thả",
     "TWO_FINGERS": "2 ngón · Cuộn trang",
@@ -83,6 +87,7 @@ class ScreenOverlay:
         # Danh sách các đoạn Laser tự tan: [(item_id, created_ts), ...]
         self._laser_items: list[tuple[int, float]] = []
         self._hwnd: int = 0
+        self.enabled: bool = True
         self._last_topmost_ts: float = 0.0
 
         # Khởi tạo sẵn Floating Desktop HUD Pill ở góc dưới-phải (xuyên chuột, ẩn khi camera tắt)
@@ -280,21 +285,40 @@ class ScreenOverlay:
         self.canvas.tag_raise("desktop_hud")
 
     def _enable_click_through(self) -> None:
-        """Gắn WS_EX_LAYERED | WS_EX_TRANSPARENT để mọi cú click chuột đi xuyên xuống PowerPoint."""
+        """
+        Gắn WS_EX_LAYERED | WS_EX_TRANSPARENT để mọi cú click chuột đi xuyên xuống PowerPoint.
+        Fail-safe: nếu không phải Windows hoặc Win32 API thất bại -> ẩn ngay cửa sổ phủ để
+        tuyệt đối không chặn click chuột toàn màn hình.
+        """
+        if sys.platform != "win32":
+            self.enabled = False
+            self.win.withdraw()
+            logger.warning("ScreenOverlay click-through chi ho tro Windows; da tu an lop phu an toan.")
+            return
         try:
             hwnd = ctypes.windll.user32.GetParent(self.win.winfo_id())
             if hwnd == 0:
                 hwnd = self.win.winfo_id()
             self._hwnd = hwnd
             style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            ctypes.windll.user32.SetWindowLongW(
+            res = ctypes.windll.user32.SetWindowLongW(
                 hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT
             )
-        except Exception:
-            pass
+            if res == 0 and ctypes.GetLastError() != 0:
+                raise OSError(f"SetWindowLongW failed (err={ctypes.GetLastError()})")
+            self.enabled = True
+        except Exception as exc:
+            self.enabled = False
+            try:
+                self.win.withdraw()
+            except Exception:
+                pass
+            logger.warning("Khong bat duoc Win32 click-through (%s); da an ScreenOverlay de tranh khoa chuot.", exc)
 
     def bring_to_top(self) -> None:
         """Đẩy lớp phủ lên trên PowerPoint Full-Screen & HUD mà không cướp focus bàn phím."""
+        if not self.enabled:
+            return
         try:
             self.win.lift()
         except Exception:

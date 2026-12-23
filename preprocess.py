@@ -181,10 +181,12 @@ class AutoPreprocessSelector:
         std_y = float(np.std(y_small))
         dark_ratio = float(np.mean(y_small < 60))
         bright_ratio = float(np.mean(y_small > 210))
-        is_backlit = (dark_ratio > 0.12) and (bright_ratio > 0.08)
+        backlit_enter = (dark_ratio > 0.14) and (bright_ratio > 0.10)
+        backlit_exit = (dark_ratio > 0.09) and (bright_ratio > 0.06)
         is_overexposed = (mean_y > 180.0) or (bright_ratio > 0.45 and dark_ratio < 0.05)
 
-        # Cắt vùng 160x120 ở trung tâm ảnh GỐC (không thu nhỏ INTER_AREA để không làm mờ mất nhiễu thật của webcam)
+        # Cắt vùng 160x120 ở trung tâm ảnh GỐC và chỉ đo nhiễu trên VÙNG PHẲNG (gradient Sobel nhỏ)
+        # để tránh nhận nhầm áo kẻ sọc / văn bản / cạnh ngón tay sắc nét thành nhiễu hạt
         h, w = frame_bgr.shape[:2]
         cw, ch = min(160, w), min(120, h)
         cx1, cy1 = (w - cw) // 2, (h - ch) // 2
@@ -192,8 +194,19 @@ class AutoPreprocessSelector:
         y_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2YCrCb)[:, :, 0]
         med = cv2.medianBlur(y_crop, 3)
         diff = cv2.absdiff(y_crop, med)
-        noise_score = float(np.mean(diff))
-        impulse_ratio = float(np.mean(diff > 25))
+
+        gx = cv2.Sobel(med, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(med, cv2.CV_32F, 0, 1, ksize=3)
+        grad_mag = np.abs(gx) + np.abs(gy)
+        flat_mask = grad_mag < 35.0
+        if int(np.count_nonzero(flat_mask)) >= 200:
+            flat_diff = diff[flat_mask]
+            noise_score = float(np.mean(flat_diff))
+            impulse_ratio = float(np.mean(flat_diff > 25))
+        else:
+            # Nếu toàn khung là họa tiết dày đặc không có vùng phẳng -> không kích hoạt lọc làm mờ
+            noise_score = 0.0
+            impulse_ratio = 0.0
 
         self.metrics = {
             "mean_y": mean_y,
@@ -202,10 +215,10 @@ class AutoPreprocessSelector:
             "impulse_ratio": impulse_ratio,
         }
 
-        # 1) Chọn lọc sáng (có hysteresis; phù hợp webcam laptop có auto-exposure)
+        # 1) Chọn lọc sáng (có hysteresis đầy đủ cho cả Gamma, Gamma hạ sáng và CLAHE ngược sáng)
         reason_light = ""
         if self.light_mode == "gamma":
-            if is_backlit:
+            if backlit_enter:
                 new_light = "clahe"
                 reason_light = "ngược sáng"
             elif is_overexposed:
@@ -220,7 +233,7 @@ class AutoPreprocessSelector:
             else:
                 new_light = "none"
         elif self.light_mode == "gamma_dark":
-            if is_backlit:
+            if backlit_enter:
                 new_light = "clahe"
                 reason_light = "ngược sáng"
             elif mean_y >= 165.0 or bright_ratio > 0.35:
@@ -232,7 +245,7 @@ class AutoPreprocessSelector:
             else:
                 new_light = "none"
         elif self.light_mode == "clahe":
-            if is_backlit:
+            if backlit_exit:
                 new_light = "clahe"
                 reason_light = "ngược sáng"
             elif is_overexposed:
@@ -247,7 +260,7 @@ class AutoPreprocessSelector:
             else:
                 new_light = "none"
         else:
-            if is_backlit:
+            if backlit_enter:
                 new_light = "clahe"
                 reason_light = "ngược sáng"
             elif is_overexposed:
