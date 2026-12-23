@@ -499,6 +499,21 @@ class HandGestureApp:
             command=self._on_close,
         ).pack(side="right")
 
+        # Thẻ thành viên nhóm cố định ngay đầu bảng (luôn thấy, không cần cuộn)
+        member_card = ctk.CTkFrame(
+            outer, fg_color=PALETTE["surface"], corner_radius=8, border_width=1, border_color=PALETTE["divider"]
+        )
+        member_card.pack(fill="x", padx=12, pady=(0, 6))
+        for mssv, full_name in TEAM_MEMBERS:
+            m_row = ctk.CTkFrame(member_card, fg_color="transparent")
+            m_row.pack(fill="x", padx=8, pady=1)
+            ctk.CTkLabel(
+                m_row, text=mssv, font=("Consolas", 10, "bold"), text_color=PALETTE["accent_text"], height=16
+            ).pack(side="left")
+            ctk.CTkLabel(
+                m_row, text=full_name, font=("Segoe UI", 10), text_color=PALETTE["ink"], height=16
+            ).pack(side="right")
+
         # Badge trạng thái
         self.badge_state = ctk.CTkLabel(
             outer,
@@ -787,21 +802,7 @@ class HandGestureApp:
             lr.pack(side="right", padx=(0, 6), pady=1)
             self.gesture_row_widgets[key] = (row_fr, ll, lr)
 
-        self._make_divider(scroll)
-
-        # 4) Thông tin thành viên nhóm (MSSV & Họ tên)
-        ctk.CTkLabel(scroll, text="THÀNH VIÊN NHÓM 12", font=("Segoe UI", 10, "bold"), text_color=PALETTE["muted"]).pack(
-            anchor="w", padx=4, pady=(4, 3)
-        )
-        member_card = ctk.CTkFrame(scroll, fg_color=PALETTE["surface"], corner_radius=8, border_width=1, border_color=PALETTE["divider"])
-        member_card.pack(fill="x", padx=4, pady=(0, 6))
-        for mssv, full_name in TEAM_MEMBERS:
-            m_row = ctk.CTkFrame(member_card, fg_color="transparent")
-            m_row.pack(fill="x", padx=8, pady=2)
-            ctk.CTkLabel(m_row, text=mssv, font=("Consolas", 10, "bold"), text_color=PALETTE["accent_text"]).pack(side="left")
-            ctk.CTkLabel(m_row, text=full_name, font=("Segoe UI", 10), text_color=PALETTE["ink"]).pack(side="right")
-
-        # 5) Dòng trạng thái thao tác ngắn gọn ở đáy bảng
+        # 4) Dòng trạng thái thao tác ngắn gọn ở đáy bảng
         footer = ctk.CTkFrame(outer, fg_color="transparent")
         footer.pack(fill="x", padx=10, pady=(2, 8))
 
