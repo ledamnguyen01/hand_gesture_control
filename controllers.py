@@ -250,25 +250,52 @@ class VolumeController:
         except Exception:
             return None
 
+    def _ensure_endpoint(self):
+        if self._endpoint is None and not self._custom_endpoint:
+            self._endpoint = self._init_windows_audio()
+        return self._endpoint
+
     def get_level_percent(self) -> int:
-        if self._endpoint is None:
+        ep = self._ensure_endpoint()
+        if ep is None:
             return -1
-        return int(round(self._endpoint.GetMasterVolumeLevelScalar() * 100))
+        try:
+            return int(round(ep.GetMasterVolumeLevelScalar() * 100))
+        except Exception:
+            if not self._custom_endpoint:
+                self._endpoint = self._init_windows_audio()
+                if self._endpoint is not None:
+                    try:
+                        return int(round(self._endpoint.GetMasterVolumeLevelScalar() * 100))
+                    except Exception:
+                        pass
+            return -1
 
     def handle_discrete(self, gesture: str) -> str:
-        if self._endpoint is None:
+        ep = self._ensure_endpoint()
+        if ep is None:
             return "Khong ket noi duoc am thanh Windows"
 
-        cur = float(self._endpoint.GetMasterVolumeLevelScalar())
+        try:
+            cur = float(ep.GetMasterVolumeLevelScalar())
+        except Exception:
+            if self._custom_endpoint:
+                return "Khong ket noi duoc am thanh Windows"
+            ep = self._init_windows_audio()
+            self._endpoint = ep
+            if ep is None:
+                return "Khong ket noi duoc am thanh Windows"
+            cur = float(ep.GetMasterVolumeLevelScalar())
+
         if gesture == "THUMB_UP":
             target_val = min(1.0, cur + self.step)
             if self._show_os_osd:
                 # Đặt trước +3% bằng Pycaw rồi nhấn 1 phím cứng (+2%) -> tổng đúng +5% & hiện OSD Windows
                 pre_val = min(1.0, cur + max(0.0, self.step - 0.02))
-                self._endpoint.SetMasterVolumeLevelScalar(pre_val, None)
+                ep.SetMasterVolumeLevelScalar(pre_val, None)
                 self._trigger_windows_volume_key(self.VK_VOLUME_UP)
             else:
-                self._endpoint.SetMasterVolumeLevelScalar(target_val, None)
+                ep.SetMasterVolumeLevelScalar(target_val, None)
             pct = int(round(target_val * 100))
             self.last_volume_percent = pct
             self.last_volume_dir = "up"
@@ -278,10 +305,10 @@ class VolumeController:
             target_val = max(0.0, cur - self.step)
             if self._show_os_osd:
                 pre_val = max(0.0, cur - max(0.0, self.step - 0.02))
-                self._endpoint.SetMasterVolumeLevelScalar(pre_val, None)
+                ep.SetMasterVolumeLevelScalar(pre_val, None)
                 self._trigger_windows_volume_key(self.VK_VOLUME_DOWN)
             else:
-                self._endpoint.SetMasterVolumeLevelScalar(target_val, None)
+                ep.SetMasterVolumeLevelScalar(target_val, None)
             pct = int(round(target_val * 100))
             self.last_volume_percent = pct
             self.last_volume_dir = "down"

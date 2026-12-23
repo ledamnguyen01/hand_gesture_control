@@ -12,6 +12,7 @@ Cách dùng:
 import argparse
 import csv
 import os
+import sys
 import time
 
 import cv2
@@ -23,6 +24,19 @@ from hand_tracker import HandTracker
 from controllers import MouseController
 
 
+def _open_eval_camera() -> cv2.VideoCapture:
+    cap = (
+        cv2.VideoCapture(config.CAMERA_INDEX, cv2.CAP_DSHOW)
+        if sys.platform == "win32"
+        else cv2.VideoCapture(config.CAMERA_INDEX)
+    )
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
+    cap.set(cv2.CAP_PROP_FPS, 30)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return cap
+
+
 def run_preprocess_benchmark(num_frames: int = 100, output_csv: str = "outputs/eval_preprocess.csv") -> None:
     """Đo FPS trung bình, độ trễ (ms) và tỷ lệ phát hiện bàn tay cho 4 cấu hình Bảng 4.2."""
     configs = [
@@ -32,9 +46,7 @@ def run_preprocess_benchmark(num_frames: int = 100, output_csv: str = "outputs/e
         ("Ket hop loc nhieu va cai thien sang", "gaussian", "clahe"),
     ]
 
-    cap = cv2.VideoCapture(config.CAMERA_INDEX)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
+    cap = _open_eval_camera()
     if not cap.isOpened():
         print("Khong mo duoc webcam!")
         return
@@ -78,9 +90,7 @@ def run_preprocess_benchmark(num_frames: int = 100, output_csv: str = "outputs/e
 
 def run_jitter_benchmark(seconds: float = 5.0, output_csv: str = "outputs/eval_jitter.csv") -> None:
     """Đo độ lệch chuẩn rung con trỏ (px) khi giữ tay đứng yên trong N giây (trước vs sau lọc EMA)."""
-    cap = cv2.VideoCapture(config.CAMERA_INDEX)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
+    cap = _open_eval_camera()
     if not cap.isOpened():
         print("Khong mo duoc webcam!")
         return

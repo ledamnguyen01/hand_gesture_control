@@ -247,10 +247,10 @@ class LatestFrameCamera:
                 self._frame = frame
                 self._seq += 1
 
-    def read_latest(self):
-        """Lấy khung hình mới nhất không chặn (< 0.05 ms). Trả về (frame, seq)."""
+    def read_latest(self, last_seq: int = -1):
+        """Lấy khung hình mới nhất không chặn; bỏ qua copy nếu chưa có khung mới."""
         with self._lock:
-            if self._frame is None:
+            if self._frame is None or self._seq == last_seq:
                 return None, self._seq
             return self._frame.copy(), self._seq
 
@@ -327,6 +327,7 @@ class HandGestureApp:
         self._last_highlight_key: str | None = None
         self._last_badge_key: tuple | None = None
         self._last_log_snapshot: str = ""
+        self._last_action_msg: str = ""
         self._current_badge_args: tuple[str, str, str | None] = ("OFF", "Camera tắt", None)
 
         # Biến giao diện & tham chiếu widget
@@ -910,32 +911,42 @@ class HandGestureApp:
 
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
+        win.resizable(False, False)
         win.attributes("-topmost", True)
         try:
-            win.attributes("-alpha", 0.90)
+            win.attributes("-alpha", 0.92)
         except Exception:
             pass
-        win.configure(bg=PALETTE["panel_border"])
+        # Loại bỏ 4 góc vuông thừa bằng khóa màu trong suốt
+        corner_key = "#010101"
+        win.configure(bg=corner_key)
+        try:
+            win.attributes("-transparentcolor", corner_key)
+        except Exception:
+            pass
         win.protocol("WM_DELETE_WINDOW", self._exit_mini_mode)
 
-        bar = ctk.CTkFrame(win, fg_color=PALETTE["panel"], corner_radius=12, border_width=0)
-        bar.pack(fill="both", expand=True, padx=1, pady=1)
+        bar = ctk.CTkFrame(
+            win,
+            fg_color=PALETTE["panel"],
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["panel_border"],
+        )
+        bar.pack(fill="both", expand=True)
 
         inner = ctk.CTkFrame(bar, fg_color="transparent")
         inner.pack(fill="x", padx=8, pady=5)
 
-        for widget in (bar, inner):
-            widget.bind("<ButtonPress-1>", self._start_drag_mini)
-            widget.bind("<B1-Motion>", self._do_drag_mini)
-
         self.mini_badge = ctk.CTkLabel(
             inner,
             text="OFF",
+            width=142,
             font=("Segoe UI", 10, "bold"),
             text_color=PALETTE["muted"],
             fg_color=PALETTE["surface"],
             corner_radius=999,
-            padx=9,
+            padx=8,
             pady=2,
         )
         self.mini_badge.pack(side="left", padx=(0, 6))
@@ -1083,18 +1094,9 @@ class HandGestureApp:
         win.update_idletasks()
         self._apply_noactivate(win)
         bar_w = win.winfo_reqwidth()
+        bar_h = win.winfo_reqheight()
         pos_x = max(20, (self.screen_w - bar_w) // 2)
-        win.geometry(f"+{pos_x}+10")
-
-    def _start_drag_mini(self, event) -> None:
-        if self.mini_win is not None:
-            self._drag_offset = (event.x, event.y)
-
-    def _do_drag_mini(self, event) -> None:
-        if self.mini_win is not None:
-            x = self.mini_win.winfo_x() + (event.x - self._drag_offset[0])
-            y = self.mini_win.winfo_y() + (event.y - self._drag_offset[1])
-            self.mini_win.geometry(f"+{x}+{y}")
+        win.geometry(f"{bar_w}x{bar_h}+{pos_x}+8")
 
     def _enter_mini_mode(self) -> None:
         self._ensure_mini_bar()
@@ -1103,6 +1105,10 @@ class HandGestureApp:
             self.hud_win.withdraw()
         self.root.withdraw()
         if self.mini_win is not None:
+            bar_w = self.mini_win.winfo_reqwidth()
+            bar_h = self.mini_win.winfo_reqheight()
+            pos_x = max(20, (self.screen_w - bar_w) // 2)
+            self.mini_win.geometry(f"{bar_w}x{bar_h}+{pos_x}+8")
             self.mini_win.deiconify()
             self.mini_win.lift()
             self._apply_noactivate(self.mini_win)
@@ -1127,7 +1133,11 @@ class HandGestureApp:
     # TƯƠNG TÁC NGƯỜI DÙNG & CẬP NHẬT TRẠNG THÁI
     # ------------------------------------------------------------------
     def _set_action_msg(self, msg: str) -> None:
-        self.action_label.configure(text=msg[:44])
+        short = msg[:44]
+        if short == self._last_action_msg:
+            return
+        self._last_action_msg = short
+        self.action_label.configure(text=short)
 
     def _update_filter_info(self, text: str, is_filtered: bool = False) -> None:
         key = (text, is_filtered)
@@ -1314,8 +1324,20 @@ class HandGestureApp:
         self._set_action_msg("Đã xóa toàn bộ nét vẽ")
 
     def _save_screen(self) -> None:
-        out = self.unified_ctrl.canvas_ctrl.save_image(self.last_frame_bgr)
-        self._set_action_msg(f"Đã lưu slide: {out}")
+        mini_was_visible = (
+            self.is_mini_mode and self.mini_win is not None and self.mini_win.winfo_exists()
+        )
+        if mini_was_visible:
+            self.mini_win.withdraw()
+            self.root.update_idletasks()
+        try:
+            out = self.unified_ctrl.canvas_ctrl.save_image(self.last_frame_bgr)
+            self._set_action_msg(f"Đã lưu slide: {out}")
+        finally:
+            if mini_was_visible and self.mini_win is not None and self.mini_win.winfo_exists():
+                self.mini_win.deiconify()
+                self.mini_win.lift()
+                self._apply_noactivate(self.mini_win)
 
     def _sync_pause_visuals(self) -> None:
         if self.is_paused:
@@ -1602,8 +1624,8 @@ class HandGestureApp:
         self.overlay.tick_laser(0.6)
 
         t_start = time.perf_counter()
-        raw_frame, seq = self.cam_reader.read_latest()
-        if raw_frame is None or seq == self._last_frame_seq:
+        raw_frame, seq = self.cam_reader.read_latest(self._last_frame_seq)
+        if raw_frame is None:
             self._after_id = self.root.after(1, self._update_frame)
             return
         self._last_frame_seq = seq
@@ -1681,8 +1703,8 @@ class HandGestureApp:
                 self._lost_hand_frames = 0
                 self._pending_count += 1
                 if res.gesture == "FIST":
-                    # Nắm tay: lập tức ngắt kéo thả / nét vẽ ngay từ khung đầu (tránh thao tác nhầm)
-                    self.unified_ctrl.on_pending()
+                    # Nắm tay: reset trạng thái tạm (ngắt kéo thả & nét vẽ ngay, KHÔNG phát click giả)
+                    self.unified_ctrl.reset()
                     if self._fist_armed and res.hold_progress > 0.0:
                         held_s = res.hold_progress * config.MINI_TOGGLE_HOLD_SEC
                         next_lbl = "mở rộng" if self.is_mini_mode else "thu gọn"

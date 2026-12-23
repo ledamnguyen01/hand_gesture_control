@@ -212,10 +212,6 @@ class ScreenOverlay:
             color = "#D97706"
             title = "Đang tạm dừng (F9 mở lại)"
             sub = short_action or "Nhấn F9 để mở lại"
-        elif status == "LOCKED" and gesture == "FIST":
-            color = "#DC2626"
-            title = "Nắm tay · Khóa lệnh"
-            sub = short_action or "Đang khóa toàn bộ lệnh"
         elif vol_key is not None and ratio_bucket == 0.0:
             # Hiển thị rõ khung thanh âm lượng tăng/giảm (0–100%)
             color = "#2563EB"
@@ -245,7 +241,7 @@ class ScreenOverlay:
                 title = "BÚT VẼ · Xòe 5 ngón xóa nét"
             else:
                 title = "BÚT VẼ · 1 ngón vẽ | Út quay lui"
-            sub = short_action or "Trỏ + Út (3s) hoặc F8 để tắt vẽ"
+            sub = short_action or "Trỏ + Út (1.2s) hoặc F8 để tắt vẽ"
         elif gesture == "PINCH":
             color = "#2563EB"
             title = GESTURE_LABELS_VN["PINCH"]
