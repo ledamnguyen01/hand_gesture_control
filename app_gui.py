@@ -483,7 +483,7 @@ class HandGestureApp:
             title_col, text="GESTURE CONTROL", font=("Segoe UI", 12, "bold"), text_color=PALETTE["ink"]
         ).pack(anchor="w")
         ctk.CTkLabel(
-            title_col, text="Dark HUD · Nhóm 12", font=("Segoe UI", 10), text_color=PALETTE["muted"]
+            title_col, text="Nhóm 12", font=("Segoe UI", 10), text_color=PALETTE["muted"]
         ).pack(anchor="w")
 
         ctk.CTkButton(
