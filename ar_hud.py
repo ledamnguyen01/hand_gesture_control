@@ -106,32 +106,20 @@ class ARHudOverlay:
             cv2.line(frame_bgr, (cx, cy), (cx + dx * corner_len, cy), corner_col, 1, cv2.LINE_AA)
             cv2.line(frame_bgr, (cx, cy), (cx, cy + dy * corner_len), corner_col, 1, cv2.LINE_AA)
 
-        # 2. Nếu có bàn tay: vẽ khung xương mảnh phát sáng + chấm tròn gọn (KHÔNG vẽ dây nối Bezier)
+        # 2. Nếu có bàn tay: vẽ trực tiếp khung xương mảnh + chấm tròn gọn (không copy/blend toàn khung để tối đa FPS)
         if landmarks_px is not None:
-            glow_layer = frame_bgr.copy()
-
-            # Khung xương bàn tay mảnh màu bạc sáng
             for a, b in HAND_CONNECTIONS:
                 pa = (int(landmarks_px[a][0]), int(landmarks_px[a][1]))
                 pb = (int(landmarks_px[b][0]), int(landmarks_px[b][1]))
-                cv2.line(glow_layer, pa, pb, (225, 235, 245), 1, cv2.LINE_AA)
+                cv2.line(frame_bgr, pa, pb, (220, 232, 245), 1, cv2.LINE_AA)
 
-            # Vầng sáng dịu quanh 21 khớp (đầu ngón sáng hơn một chút)
             for idx, (lx, ly) in enumerate(landmarks_px):
                 pt = (int(lx), int(ly))
                 if idx in FINGERTIP_INDICES:
-                    cv2.circle(glow_layer, pt, 7, (255, 235, 190), -1, cv2.LINE_AA)
+                    cv2.circle(frame_bgr, pt, 5, (255, 225, 160), 1, cv2.LINE_AA)
+                    cv2.circle(frame_bgr, pt, 3, (255, 255, 255), -1, cv2.LINE_AA)
                 else:
-                    cv2.circle(glow_layer, pt, 4, (215, 225, 240), -1, cv2.LINE_AA)
-
-            # Trộn lớp phát sáng nhẹ (alpha = 0.48)
-            cv2.addWeighted(glow_layer, 0.48, frame_bgr, 0.52, 0, dst=frame_bgr)
-
-            # Tâm trắng sắc nét tại 21 khớp
-            for idx, (lx, ly) in enumerate(landmarks_px):
-                pt = (int(lx), int(ly))
-                radius = 3 if idx in FINGERTIP_INDICES else 2
-                cv2.circle(frame_bgr, pt, radius, (255, 255, 255), -1, cv2.LINE_AA)
+                    cv2.circle(frame_bgr, pt, 2, (240, 245, 250), -1, cv2.LINE_AA)
 
             if gesture == "DRAW_SIGN":
                 p8 = (int(landmarks_px[8][0]), int(landmarks_px[8][1]))

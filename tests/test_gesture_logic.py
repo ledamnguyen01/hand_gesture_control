@@ -12,7 +12,7 @@ import unittest
 import numpy as np
 
 import config
-from preprocess import preprocess_pipeline
+from preprocess import preprocess_pipeline, AutoPreprocessSelector
 from gesture_logic import (
     compute_features,
     classify_raw_gesture,
@@ -102,6 +102,51 @@ class TestPreprocess(unittest.TestCase):
                 self.assertEqual(bgr.dtype, np.uint8)
                 self.assertEqual(rgb.dtype, np.uint8)
 
+    def test_auto_preprocess_selector_detects_dark_backlit_and_noisy_frames(self):
+        sel = AutoPreprocessSelector(check_interval_sec=0.5)
+
+        # 1) Ảnh tối đều (mean_y ~ 40) -> tự chọn Gamma
+        dark = np.full((240, 320, 3), 40, dtype=np.uint8)
+        d, l, lbl = sel.select(dark, now=1.0)
+        self.assertEqual(l, "gamma")
+        self.assertIn("Gamma", lbl)
+
+        # 2) Ảnh ngược sáng (nửa rất tối < 30, nửa rất chói > 235) -> tự chọn CLAHE
+        backlit = np.zeros((240, 320, 3), dtype=np.uint8)
+        backlit[:, :160] = 20
+        backlit[:, 160:] = 240
+        d, l, lbl = sel.select(backlit, now=2.0)
+        self.assertEqual(l, "clahe")
+        self.assertIn("CLAHE", lbl)
+
+        # 3) Ảnh có nhiễu hạt muối tiêu mạnh -> tự chọn Median
+        rng = np.random.default_rng(42)
+        noisy = np.full((240, 320, 3), 140, dtype=np.uint8)
+        # Tạo gradient nhẹ để tương phản bình thường
+        noisy[:, :160] = 95
+        noisy[:, 160:] = 185
+        salt = rng.random((240, 320)) < 0.04
+        pepper = rng.random((240, 320)) < 0.04
+        noisy[salt] = 255
+        noisy[pepper] = 0
+        d, l, lbl = sel.select(noisy, now=3.0)
+        self.assertEqual(d, "median")
+        self.assertIn("Median", lbl)
+
+        # 4) Ảnh quá sáng / cháy sáng (mean_y ~ 225) -> tự chọn Gamma hạ sáng (gamma_dark)
+        over = np.full((240, 320, 3), 225, dtype=np.uint8)
+        d, l, lbl = sel.select(over, now=4.0)
+        self.assertEqual(l, "gamma_dark")
+        self.assertIn("cháy sáng", lbl)
+
+        # 5) Ảnh sạch, ánh sáng và tương phản tốt -> Ảnh gốc (none, none)
+        clean = np.zeros((240, 320, 3), dtype=np.uint8)
+        clean[:, :160] = 95
+        clean[:, 160:] = 185
+        d, l, lbl = sel.select(clean, now=5.0)
+        self.assertEqual((d, l), ("none", "none"))
+        self.assertIn("Ảnh gốc", lbl)
+
 
 class TestFeatureAndGesture(unittest.TestCase):
     def test_scale_and_rotation_invariance_in_pixel_space(self):
@@ -121,6 +166,7 @@ class TestFeatureAndGesture(unittest.TestCase):
             ("THREE_FINGERS", make_synthetic_hand((0, 1, 1, 1, 0))),
             ("FOUR_FINGERS", make_synthetic_hand((0, 1, 1, 1, 1))),
             ("DRAW_SIGN", make_synthetic_hand((0, 1, 0, 0, 1))),
+            ("UNDO_SIGN", make_synthetic_hand((0, 0, 0, 0, 1))),
             ("THUMB_UP", make_synthetic_hand((1, 0, 0, 0, 0), thumb_dir="up")),
             ("THUMB_DOWN", make_synthetic_hand((1, 0, 0, 0, 0), thumb_dir="down")),
             ("OPEN_PALM", make_synthetic_hand((1, 1, 1, 1, 1))),
@@ -140,12 +186,46 @@ class TestFeatureAndGesture(unittest.TestCase):
         self.assertEqual(classify_raw_gesture(feats), "UNKNOWN")
 
     def test_pinch_hysteresis_prevents_fist_swallow_while_dragging(self):
-        # Đang chụm giữ (was_pinching=True), ngón trỏ hơi cong xuống khiến fingers=[0,0,0,0,0] và d_norm=0.39 < 0.42
+        # Đang chụm giữ (was_pinching=True), ngón trỏ hơi cong xuống khiến fingers=[0,0,0,0,0] và d_norm=0.39 < 0.44
         feats = {"fingers": [0, 0, 0, 0, 0], "pinch_dist": 0.39, "thumb_dir": "neutral"}
         self.assertEqual(classify_raw_gesture(feats, was_pinching=True), "PINCH")
-        # Khi mở rộng >= 0.42 -> thoát PINCH bình thường
+        # Khi mở rộng >= 0.44 -> thoát PINCH bình thường
         feats_open = {"fingers": [0, 0, 0, 0, 0], "pinch_dist": 0.45, "thumb_dir": "neutral"}
         self.assertEqual(classify_raw_gesture(feats_open, was_pinching=True), "FIST")
+
+    def test_pinch_tolerates_relaxed_middle_finger(self):
+        # Khi chụm cái–trỏ tự nhiên, ngón giữa hơi nhếch lên (fingers[2]=1) nhưng d_norm < PINCH_THRESHOLD vẫn nhận PINCH
+        feats = {"fingers": [1, 1, 1, 0, 0], "pinch_dist": 0.35, "thumb_dir": "up"}
+        self.assertEqual(classify_raw_gesture(feats, was_pinching=False), "PINCH")
+        # Nhưng nếu giơ 2 ngón bình thường (d_norm lớn) vẫn nhận TWO_FINGERS
+        feats_two = {"fingers": [0, 1, 1, 0, 0], "pinch_dist": 0.85, "thumb_dir": "neutral"}
+        self.assertEqual(classify_raw_gesture(feats_two, was_pinching=False), "TWO_FINGERS")
+
+    def test_thumb_touching_index_second_joint_triggers_pinch(self):
+        # Giơ thẳng ngón trỏ (ONE_FINGER) nhưng đầu ngón cái P4 chạm vào đốt thứ 2 (giữa P6 và P7)
+        lms = make_synthetic_hand((1, 1, 0, 0, 0))
+        p6, p7 = lms[6], lms[7]
+        # Đặt đầu ngón cái P4 ngay sát cạnh đốt 2–3 ngón trỏ (cách đầu ngón P8 khá xa)
+        lms[4] = ((p6[0] + p7[0]) * 0.5 - 10.0, (p6[1] + p7[1]) * 0.5)
+        feats = compute_features(lms)
+        self.assertGreater(feats["pinch_dist"], config.PINCH_THRESHOLD)
+        self.assertLess(feats["side_pinch_dist"], config.SIDE_PINCH_THRESHOLD)
+        self.assertEqual(classify_raw_gesture(feats, was_pinching=False), "PINCH")
+
+        # Nếu đầu ngón cái P4 tụt xuống dưới đốt 2 (gần khớp gốc P5) -> KHÔNG được nhận PINCH
+        p5 = lms[5]
+        lms[4] = (p5[0] - 8.0, p5[1] + 5.0)
+        feats_below = compute_features(lms)
+        self.assertEqual(classify_raw_gesture(feats_below, was_pinching=False), "ONE_FINGER")
+
+        # Khi đang nắm tay (ngón trỏ gập fingers[1]=0, ngón cái sát ngón trỏ) -> KHÔNG nhận nhầm PINCH
+        feats_closing_fist = {
+            "fingers": [1, 0, 0, 0, 0],
+            "pinch_dist": 0.25,
+            "side_pinch_dist": 0.15,
+            "thumb_dir": "neutral",
+        }
+        self.assertNotEqual(classify_raw_gesture(feats_closing_fist, was_pinching=False), "PINCH")
 
 
 class TestGestureStabilizer(unittest.TestCase):
@@ -204,6 +284,29 @@ class TestGestureStabilizer(unittest.TestCase):
         r4 = st.update("THREE_FINGERS", now=11.05)
         self.assertEqual(r4.status, "TRIGGERED")
         self.assertEqual(r4.hold_progress, 1.0)
+
+    def test_per_gesture_hold_duration_for_draw_sign(self):
+        st = GestureStabilizer(
+            stability_frames=3,
+            cooldown_sec=0.5,
+            hold_sec=0.0,
+            gesture_hold_secs={"DRAW_SIGN": 3.0},
+        )
+        # DRAW_SIGN phải giữ đủ 3.0s mới kích hoạt
+        st.update("DRAW_SIGN", now=10.0)
+        st.update("DRAW_SIGN", now=11.0)
+        r_mid = st.update("DRAW_SIGN", now=11.5)
+        self.assertEqual(r_mid.status, "PENDING")
+        self.assertAlmostEqual(r_mid.hold_progress, 0.5, places=2)
+        r_done = st.update("DRAW_SIGN", now=13.05)
+        self.assertEqual(r_done.status, "TRIGGERED")
+        self.assertEqual(r_done.hold_progress, 1.0)
+
+        # Các lệnh rời rạc khác vẫn giữ theo hold_sec mặc định (0.0s, đủ 3 khung sau cooldown)
+        st.update("THREE_FINGERS", now=14.00)
+        st.update("THREE_FINGERS", now=14.03)
+        r_slide = st.update("THREE_FINGERS", now=14.06)
+        self.assertEqual(r_slide.status, "TRIGGERED")
 
 
 if __name__ == "__main__":

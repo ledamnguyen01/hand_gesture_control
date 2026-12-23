@@ -24,6 +24,23 @@ def euclidean_dist(p1: tuple[float, float], p2: tuple[float, float]) -> float:
     return math.hypot(p2[0] - p1[0], p2[1] - p1[1])
 
 
+def point_to_segment_dist(
+    p: tuple[float, float],
+    a: tuple[float, float],
+    b: tuple[float, float],
+) -> float:
+    """Tính khoảng cách Euclidean ngắn nhất từ điểm p tới đoạn thẳng ab."""
+    abx, aby = b[0] - a[0], b[1] - a[1]
+    ab_len_sq = abx * abx + aby * aby
+    if ab_len_sq <= 1e-12:
+        return euclidean_dist(p, a)
+    t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / ab_len_sq
+    t = max(0.0, min(1.0, t))
+    proj_x = a[0] + t * abx
+    proj_y = a[1] + t * aby
+    return math.hypot(p[0] - proj_x, p[1] - proj_y)
+
+
 def compute_features(landmarks_px: list[tuple[float, float]]) -> dict:
     """
     Trích xuất bộ đặc trưng bất biến tỉ lệ từ 21 điểm mốc pixel (Công thức 3.1):
@@ -36,6 +53,8 @@ def compute_features(landmarks_px: list[tuple[float, float]]) -> dict:
     p2 = landmarks_px[2]    # Khớp MCP ngón cái
     p3 = landmarks_px[3]    # Khớp IP ngón cái
     p4 = landmarks_px[4]    # Đầu ngón cái (THUMB_TIP)
+    p6 = landmarks_px[6]    # Khớp đốt 2 ngón trỏ (INDEX_PIP)
+    p7 = landmarks_px[7]    # Khớp đốt 3 ngón trỏ (INDEX_DIP)
     p8 = landmarks_px[8]    # Đầu ngón trỏ (INDEX_TIP)
     p9 = landmarks_px[9]    # Khớp gốc ngón giữa (MIDDLE_MCP)
     p17 = landmarks_px[17]  # Khớp gốc ngón út (PINKY_MCP)
@@ -43,8 +62,19 @@ def compute_features(landmarks_px: list[tuple[float, float]]) -> dict:
     # Độ dài lòng bàn tay S (tránh chia cho 0 bằng ngưỡng nhỏ 1e-6)
     palm_size = max(euclidean_dist(p0, p9), 1e-6)
 
-    # Công thức (3.1): khoảng cách Euclidean chuẩn hóa giữa ngón cái và ngón trỏ
+    # Công thức (3.1): khoảng cách Euclidean chuẩn hóa giữa ngón cái và đầu ngón trỏ
     pinch_dist = euclidean_dist(p4, p8) / palm_size
+
+    # Khoảng cách chuẩn hóa ngắn nhất từ đầu ngón cái P4 tới dọc thân ngón trỏ từ đốt 2 đến đầu ngón (P6 -> P7 -> P8).
+    # Chỉ tính khi hình chiếu của P4 nằm từ khớp đốt 2 (P6) hướng lên đầu ngón (P8), loại bỏ vùng dưới P6 (gốc ngón/lòng bàn tay).
+    dot_above_p6 = (p4[0] - p6[0]) * (p8[0] - p6[0]) + (p4[1] - p6[1]) * (p8[1] - p6[1])
+    if dot_above_p6 >= 0.0:
+        side_pinch_dist = min(
+            point_to_segment_dist(p4, p6, p7),
+            point_to_segment_dist(p4, p7, p8),
+        ) / palm_size
+    else:
+        side_pinch_dist = pinch_dist
 
     # 1) Trạng thái ngón cái: so sánh tương đối dist(P4, P17) > dist(P3, P17)
     # Ổn định hơn ngưỡng cứng khi bàn tay xoay sang góc nghiêng bên
@@ -70,6 +100,7 @@ def compute_features(landmarks_px: list[tuple[float, float]]) -> dict:
     return {
         "palm_size": palm_size,
         "pinch_dist": pinch_dist,
+        "side_pinch_dist": side_pinch_dist,
         "fingers": fingers,
         "thumb_dir": thumb_dir,
         "index_tip": p8,
@@ -92,13 +123,22 @@ def classify_raw_gesture(features: dict, was_pinching: bool = False) -> str:
     """
     fingers = features["fingers"]          # [thumb, index, middle, ring, pinky]
     pinch_dist = features["pinch_dist"]
+    side_pinch_dist = features.get("side_pinch_dist", pinch_dist)
     thumb_dir = features["thumb_dir"]
 
-    # 1. Chụm ngón cái + ngón trỏ (có hysteresis khi đang giữ chụm để không bị FIST nuốt mất khi kéo thả)
-    if fingers[2:] == [0, 0, 0]:
-        if was_pinching and pinch_dist < config.PINCH_RELEASE_THRESHOLD:
+    # 1. Chụm ngón cái vào đầu ngón trỏ (P8) hoặc chạm dọc từ đốt 2 ngón trỏ (P6–P7–P8)
+    # Khi MỚI vào PINCH bắt buộc ngón trỏ đang duỗi (fingers[1] == 1) để khi nắm tay (FIST) không bao giờ nhận nhầm click.
+    # Khi ĐANG giữ chụm (was_pinching=True) vẫn giữ hysteresis để không bị FIST nuốt mất lúc kéo thả.
+    if fingers[3:] == [0, 0]:
+        if was_pinching and (
+            pinch_dist < config.PINCH_RELEASE_THRESHOLD
+            or (fingers[1] == 1 and side_pinch_dist < config.SIDE_PINCH_RELEASE_THRESHOLD)
+        ):
             return "PINCH"
-        if pinch_dist < config.PINCH_THRESHOLD and (fingers[0] == 1 or fingers[1] == 1):
+        if fingers[1] == 1 and (
+            pinch_dist < config.PINCH_THRESHOLD
+            or side_pinch_dist < config.SIDE_PINCH_THRESHOLD
+        ):
             return "PINCH"
 
     # 2. Nắm tay (5 ngón đều gập) -> trạng thái khóa lệnh chung
@@ -114,9 +154,13 @@ def classify_raw_gesture(features: dict, was_pinching: bool = False) -> str:
             return "THUMB_DOWN"
         return "UNKNOWN"
 
-    # 4. Ký hiệu vẽ (giơ ngón trỏ + ngón út, gập ngón giữa & áp út) -> vẽ trực tiếp lên màn hình
+    # 4. Ký hiệu vẽ (giơ ngón trỏ + ngón út, gập ngón giữa & áp út) -> Bật / Tắt chế độ vẽ
     if fingers[1:] == [1, 0, 0, 1]:
         return "DRAW_SIGN"
+
+    # 4b. Chỉ giơ ngón út (gập trỏ, giữa, áp út) -> Quay lui nhiều nét khi đang vẽ (Undo)
+    if fingers[1:] == [0, 0, 0, 1]:
+        return "UNDO_SIGN"
 
     # 5. Giơ 1 ngón trỏ -> rê con trỏ chuột
     if fingers[1:] == [1, 0, 0, 0]:
@@ -165,10 +209,14 @@ class GestureStabilizer:
         stability_frames: int = config.STABILITY_FRAMES,
         cooldown_sec: float = config.COOLDOWN_SEC,
         hold_sec: float = 0.0,
+        gesture_hold_secs: dict[str, float] | None = None,
     ):
         self.stability_frames = stability_frames
         self.cooldown_sec = cooldown_sec
         self.hold_sec = max(0.0, float(hold_sec))
+        self.gesture_hold_secs: dict[str, float] = {
+            k: max(0.0, float(v)) for k, v in (gesture_hold_secs or {}).items()
+        }
         self._candidate_gesture: str | None = None
         self._candidate_start: float | None = None
         self._stable_count: int = 0
@@ -220,11 +268,12 @@ class GestureStabilizer:
             self._candidate_start = now
             self._stable_count = 1
 
-        # Tính tiến độ giữ theo thời gian (chỉ hiển thị khi hold_sec > 0)
+        # Tính tiến độ giữ theo thời gian (ưu tiên thời gian giữ riêng theo từng cử chỉ nếu có)
         held = now - (self._candidate_start if self._candidate_start is not None else now)
-        if self.hold_sec > 0.0:
-            progress = min(1.0, max(0.0, held / self.hold_sec))
-            ready = (self._stable_count >= self.stability_frames) and (held >= self.hold_sec)
+        required_hold = self.gesture_hold_secs.get(raw_gesture, self.hold_sec)
+        if required_hold > 0.0:
+            progress = min(1.0, max(0.0, held / required_hold))
+            ready = (self._stable_count >= self.stability_frames) and (held >= required_hold)
         else:
             progress = 0.0
             ready = self._stable_count >= self.stability_frames

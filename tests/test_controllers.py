@@ -240,12 +240,24 @@ class TestUnifiedController(unittest.TestCase):
         uc.handle_continuous({"index_tip": (250.0, 200.0), "pinch_dist": 0.70}, "ONE_FINGER", now=1.1)
         uc.handle_continuous({"index_tip": (350.0, 220.0), "pinch_dist": 0.70}, "ONE_FINGER", now=1.2)
         self.assertEqual(len(ov.segments), 1)
-        # Giơ 2 ngón -> nhấc bút (ngắt nét, không kẻ thêm segment)
+        # Giơ 2 ngón -> nhấc bút (ngắt nét, không kẻ thêm segment), sau đó vẽ thêm nét thứ 2
         uc.handle_continuous({"index_tip": (420.0, 260.0), "pinch_dist": 0.70}, "TWO_FINGERS", now=1.3)
         self.assertIsNone(uc.canvas_ctrl.prev_screen_point)
-        # Nháy DRAW_SIGN lần nữa -> TẮT Chế độ Bút vẽ (quay về chuột)
+        uc.handle_continuous({"index_tip": (150.0, 150.0), "pinch_dist": 0.70}, "ONE_FINGER", now=1.32)
+        uc.handle_continuous({"index_tip": (200.0, 180.0), "pinch_dist": 0.70}, "ONE_FINGER", now=1.34)
+        self.assertEqual(len(ov.strokes), 2)
+        # Giơ ngón út (UNDO_SIGN) lặp lại -> quay lui liên tiếp nhiều nét vẽ
+        uc.handle_discrete("UNDO_SIGN")
+        self.assertEqual(len(ov.strokes), 1)
+        uc.handle_discrete("UNDO_SIGN")
+        self.assertEqual(len(ov.strokes), 0)
+        # Nháy DRAW_SIGN lần nữa -> TẮT Chế độ Bút vẽ (ẩn đầu bút & quay về chuột ngay)
         uc.handle_discrete("DRAW_SIGN")
         self.assertFalse(uc.draw_mode)
+        self.assertEqual(ov.indicators[-1][:2], (None, None))
+        gui.events.clear()
+        uc.handle_continuous({"index_tip": (320.0, 240.0), "pinch_dist": 0.70}, "ONE_FINGER", now=1.4)
+        self.assertEqual(gui.events[-1][0], "moveTo")
 
         # 3. Chuyển slide 3 ngón / 4 ngón và chỉnh âm lượng ngón cái
         uc.handle_discrete("THREE_FINGERS")

@@ -43,6 +43,7 @@ GESTURE_LABELS_VN = {
     "THUMB_UP": "Ngón cái lên · Tăng loa",
     "THUMB_DOWN": "Ngón cái xuống · Giảm loa",
     "DRAW_SIGN": "Trỏ + Út · Bật / Tắt bút vẽ",
+    "UNDO_SIGN": "Ngón út · Quay lui (Undo)",
     "OPEN_PALM": "Xòe 5 ngón · Xóa nét",
 }
 
@@ -87,6 +88,7 @@ class ScreenOverlay:
         # Khởi tạo sẵn Floating Desktop HUD Pill ở góc dưới-phải (xuyên chuột, ẩn khi camera tắt)
         self._hud_visible = False
         self._last_hud_key: tuple | None = None
+        self._last_hud_update_ts: float = 0.0
         self._init_floating_hud()
 
         # Áp dụng cờ xuyên chuột Win32 sau khi cửa sổ đã tạo handle HWND
@@ -175,20 +177,28 @@ class ScreenOverlay:
         if not self._hud_visible:
             return
 
-        # Định kỳ giữ Z-order mỗi 2 giây để luôn nổi trên PowerPoint / Chrome mà không tốn CPU
+        # Định kỳ giữ Z-order mỗi 5 giây để luôn nổi trên PowerPoint / Chrome mà không gây lag
         now = time.monotonic()
-        if now - self._last_topmost_ts > 2.0:
+        if now - self._last_topmost_ts > 5.0:
             self._last_topmost_ts = now
             self.bring_to_top()
 
+        if action_text and action_text.startswith("Re chuot"):
+            short_action = "Đang di chuyển chuột"
+        else:
+            short_action = action_text[:34] if action_text else ""
+
         active_ratio = max(clear_ratio, hold_ratio)
-        ratio_bucket = round(min(1.0, max(0.0, active_ratio)), 2)
-        short_action = action_text[:34] if action_text else ""
+        ratio_bucket = round(min(1.0, max(0.0, active_ratio)), 1)
         vol_key = (volume_percent, volume_dir) if (volume_percent is not None and volume_percent >= 0) else None
         key = (status, gesture, short_action, ratio_bucket, draw_mode, vol_key, profile)
         if key == self._last_hud_key:
             return
+        prev_major = (self._last_hud_key[0], self._last_hud_key[4]) if self._last_hud_key else None
+        if prev_major == (status, draw_mode) and (now - self._last_hud_update_ts) < 0.10:
+            return
         self._last_hud_key = key
+        self._last_hud_update_ts = now
 
         bar_ratio = 0.0
         bar_color = "#D97706"
@@ -224,11 +234,13 @@ class ScreenOverlay:
                 title = "BÚT VẼ · Đang vẽ (1 ngón)"
             elif gesture == "TWO_FINGERS":
                 title = "BÚT VẼ · Nhấc bút (2 ngón)"
+            elif gesture == "UNDO_SIGN":
+                title = "BÚT VẼ · Quay lui (Undo)"
             elif gesture == "OPEN_PALM":
                 title = "BÚT VẼ · Xòe 5 ngón xóa nét"
             else:
-                title = "BÚT VẼ · 1 ngón vẽ | 2 ngón nhấc"
-            sub = short_action or "Nhấn F8 để quay về chuột"
+                title = "BÚT VẼ · 1 ngón vẽ | Út quay lui"
+            sub = short_action or "Trỏ + Út (3s) hoặc F8 để tắt vẽ"
         elif gesture == "PINCH":
             color = "#2563EB"
             title = GESTURE_LABELS_VN["PINCH"]
@@ -308,6 +320,8 @@ class ScreenOverlay:
         tag = f"stroke_{self._stroke_counter}"
         self._current_stroke_tag = tag
         self._stroke_tags.append(tag)
+        if self._hud_visible:
+            self.canvas.tag_raise("desktop_hud")
         return tag
 
     def end_stroke(self) -> None:
@@ -327,8 +341,6 @@ class ScreenOverlay:
             joinstyle=tk.ROUND,
             tags=("stroke", self._current_stroke_tag),
         )
-        if self._hud_visible:
-            self.canvas.tag_raise("desktop_hud")
 
     def draw_laser_segment(
         self,

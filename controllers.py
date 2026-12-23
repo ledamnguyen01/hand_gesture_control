@@ -38,6 +38,7 @@ class MouseController:
 
     def __init__(self, screen_size: tuple[int, int] | None = None, gui_backend=pyautogui):
         self._gui = gui_backend
+        self._use_win32_move = (gui_backend is pyautogui) and (sys.platform == "win32")
         if screen_size is None:
             self.screen_w, self.screen_h = self._gui.size()
         else:
@@ -48,6 +49,11 @@ class MouseController:
         self._pinch_start: float | None = None
         self._is_dragging: bool = False
         self._prev_scroll_y: float | None = None
+
+    @property
+    def is_pinching(self) -> bool:
+        """Trả về True khi đang giữ trạng thái chụm (để bật hysteresis chống mất click/kéo thả)."""
+        return self._pinch_start is not None
 
     def reset(self) -> None:
         """Reset trạng thái EMA, thả kéo thả nếu đang giữ (gọi khi mất tay, khóa Nắm tay hoặc đổi cử chỉ)."""
@@ -150,19 +156,30 @@ class MouseController:
                 return "Bat dau keo tha"
             if self._is_dragging:
                 sx, sy = self._map_and_smooth(index_tip)
-                self._gui.moveTo(int(sx), int(sy))
+                self._move_cursor(int(sx), int(sy))
                 return "Dang keo tha"
             return "Chum (dong bang)"
 
-        # 4. Rê con trỏ bằng ngón trỏ (đóng băng tọa độ khi d_norm vào vùng sắp chụm tránh trượt click)
+        # 4. Rê con trỏ bằng ngón trỏ (đóng băng tọa độ khi ngón cái sắp chạm đầu hoặc đốt 2–3 ngón trỏ)
         if gesture == "ONE_FINGER":
-            if pinch_dist < config.PINCH_FREEZE_THRESHOLD:
+            side_pinch_dist = features.get("side_pinch_dist", pinch_dist)
+            if (
+                pinch_dist < config.PINCH_FREEZE_THRESHOLD
+                or side_pinch_dist < config.SIDE_PINCH_FREEZE_THRESHOLD
+            ):
                 return "Sap chum (dong bang con tro)"
             sx, sy = self._map_and_smooth(index_tip)
-            self._gui.moveTo(int(sx), int(sy))
+            self._move_cursor(int(sx), int(sy))
             return f"Re chuot ({int(sx)}, {int(sy)})"
 
         return "Cho thao tac"
+
+    def _move_cursor(self, x: int, y: int) -> None:
+        """Di chuyển con trỏ chuột siêu nhanh bằng Win32 SetCursorPos (tránh overhead của PyAutoGUI)."""
+        if self._use_win32_move:
+            ctypes.windll.user32.SetCursorPos(x, y)
+        else:
+            self._gui.moveTo(x, y)
 
 
 class PowerPointController:
@@ -376,7 +393,7 @@ class AirCanvasController:
         if self.ema_x is None or self.ema_y is None:
             self.ema_x, self.ema_y = raw_x, raw_y
         else:
-            alpha = config.EMA_ALPHA
+            alpha = getattr(config, "DRAW_EMA_ALPHA", config.EMA_ALPHA)
             self.ema_x = alpha * raw_x + (1.0 - alpha) * self.ema_x
             self.ema_y = alpha * raw_y + (1.0 - alpha) * self.ema_y
         return self.ema_x, self.ema_y
@@ -592,6 +609,11 @@ class UnifiedController:
         if gesture == "DRAW_SIGN":
             enabled = self.toggle_draw_mode()
             return "DA BAT CHE DO BUT VE (1 ngon ve)" if enabled else "Da tat but ve (quay ve Chuot)"
+        if gesture == "UNDO_SIGN":
+            if not self.draw_mode:
+                return "Bat che do ve de quay lui net"
+            undone = self.canvas_ctrl.undo()
+            return "Da quay lui 1 net ve (Undo)" if undone else "Khong con net de quay lui"
         if gesture in ("THREE_FINGERS", "FOUR_FINGERS"):
             return self.ppt_ctrl.handle_discrete(gesture)
         if gesture in ("THUMB_UP", "THUMB_DOWN"):

@@ -9,6 +9,8 @@ Các bước hỗ trợ bật/tắt độc lập để đối chứng thực ngh
   4. Chuyển hệ màu BGR -> RGB cho MediaPipe Hands.
 """
 
+import time
+
 import cv2
 import numpy as np
 
@@ -82,6 +84,8 @@ def apply_lighting(
 
     if method == "gamma":
         y_ch = cv2.LUT(y_ch, _get_gamma_lut(gamma))
+    elif method == "gamma_dark":
+        y_ch = cv2.LUT(y_ch, _get_gamma_lut(config.GAMMA_OVEREXPOSED))
     elif method == "clahe":
         y_ch = _CLAHE.apply(y_ch)
 
@@ -104,3 +108,191 @@ def preprocess_pipeline(
     img = apply_lighting(img, method=light_mode)
     img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     return img, img_rgb
+
+
+class AutoPreprocessSelector:
+    """
+    Tự động phân tích chất lượng khung hình webcam định kỳ (mỗi ~0.6s trên ảnh thu nhỏ 160×120)
+    để chọn đúng bộ lọc Chương 2 cần thiết (Gaussian / Median / Gamma / CLAHE) kèm ngưỡng trễ
+    (hysteresis) chống bật/tắt nhấp nháy ở vùng biên ánh sáng.
+    """
+
+    def __init__(self, check_interval_sec: float = 0.6):
+        self.check_interval_sec = max(0.1, float(check_interval_sec))
+        self._last_check_ts: float = -1e9
+        self.denoise_mode: str = "none"
+        self.light_mode: str = "none"
+        self.label: str = "Ảnh gốc (Ánh sáng tốt)"
+        self.metrics: dict[str, float] = {}
+
+    def reset(self) -> None:
+        self._last_check_ts = -1e9
+        self.denoise_mode = "none"
+        self.light_mode = "none"
+        self.label = "Ảnh gốc (Ánh sáng tốt)"
+        self.metrics = {}
+
+    @staticmethod
+    def _format_label(denoise_mode: str, light_mode: str, reason_light: str, reason_noise: str) -> str:
+        names = []
+        reasons = []
+        if denoise_mode == "median":
+            names.append("Median")
+            reasons.append(reason_noise or "nhiễu hạt")
+        elif denoise_mode == "gaussian":
+            names.append("Gaussian")
+            reasons.append(reason_noise or "nhiễu mịn")
+
+        if light_mode == "gamma":
+            names.append("Gamma")
+            reasons.append(reason_light or "thiếu sáng")
+        elif light_mode == "gamma_dark":
+            names.append(f"Gamma γ={config.GAMMA_OVEREXPOSED}")
+            reasons.append(reason_light or "cháy sáng")
+        elif light_mode == "clahe":
+            names.append("CLAHE")
+            reasons.append(reason_light or "ngược sáng")
+
+        if not names:
+            return "Ảnh gốc (Ánh sáng tốt)"
+        return f"{' + '.join(names)} ({', '.join(reasons)})"
+
+    def select(
+        self,
+        frame_bgr: np.ndarray,
+        now: float | None = None,
+        force: bool = False,
+    ) -> tuple[str, str, str]:
+        """
+        Đánh giá khung hình gốc và trả về (denoise_mode, light_mode, nhãn hiển thị tiếng Việt).
+        Chỉ tính toán lại sau mỗi check_interval_sec để không ảnh hưởng FPS.
+        """
+        now = time.monotonic() if now is None else now
+        if not force and (now - self._last_check_ts) < self.check_interval_sec:
+            return self.denoise_mode, self.light_mode, self.label
+
+        self._last_check_ts = now
+
+        # Thu nhỏ về 160x120 để đo độ sáng & tương phản (~< 0.5 ms trên CPU)
+        small = cv2.resize(frame_bgr, (160, 120), interpolation=cv2.INTER_AREA)
+        y_small = cv2.cvtColor(small, cv2.COLOR_BGR2YCrCb)[:, :, 0]
+
+        mean_y = float(np.mean(y_small))
+        std_y = float(np.std(y_small))
+        dark_ratio = float(np.mean(y_small < 60))
+        bright_ratio = float(np.mean(y_small > 210))
+        is_backlit = (dark_ratio > 0.12) and (bright_ratio > 0.08)
+        is_overexposed = (mean_y > 180.0) or (bright_ratio > 0.45 and dark_ratio < 0.05)
+
+        # Cắt vùng 160x120 ở trung tâm ảnh GỐC (không thu nhỏ INTER_AREA để không làm mờ mất nhiễu thật của webcam)
+        h, w = frame_bgr.shape[:2]
+        cw, ch = min(160, w), min(120, h)
+        cx1, cy1 = (w - cw) // 2, (h - ch) // 2
+        crop = frame_bgr[cy1 : cy1 + ch, cx1 : cx1 + cw]
+        y_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2YCrCb)[:, :, 0]
+        med = cv2.medianBlur(y_crop, 3)
+        diff = cv2.absdiff(y_crop, med)
+        noise_score = float(np.mean(diff))
+        impulse_ratio = float(np.mean(diff > 25))
+
+        self.metrics = {
+            "mean_y": mean_y,
+            "std_y": std_y,
+            "noise_score": noise_score,
+            "impulse_ratio": impulse_ratio,
+        }
+
+        # 1) Chọn lọc sáng (có hysteresis; phù hợp webcam laptop có auto-exposure)
+        reason_light = ""
+        if self.light_mode == "gamma":
+            if is_backlit:
+                new_light = "clahe"
+                reason_light = "ngược sáng"
+            elif is_overexposed:
+                new_light = "gamma_dark"
+                reason_light = "cháy sáng"
+            elif mean_y <= 108.0:
+                new_light = "gamma"
+                reason_light = "thiếu sáng"
+            elif std_y < 28.0:
+                new_light = "clahe"
+                reason_light = "tương phản thấp"
+            else:
+                new_light = "none"
+        elif self.light_mode == "gamma_dark":
+            if is_backlit:
+                new_light = "clahe"
+                reason_light = "ngược sáng"
+            elif mean_y >= 165.0 or bright_ratio > 0.35:
+                new_light = "gamma_dark"
+                reason_light = "cháy sáng"
+            elif mean_y < 95.0:
+                new_light = "gamma"
+                reason_light = "thiếu sáng"
+            else:
+                new_light = "none"
+        elif self.light_mode == "clahe":
+            if is_backlit:
+                new_light = "clahe"
+                reason_light = "ngược sáng"
+            elif is_overexposed:
+                new_light = "gamma_dark"
+                reason_light = "cháy sáng"
+            elif std_y < 34.0:
+                new_light = "clahe"
+                reason_light = "tương phản thấp"
+            elif mean_y < 95.0:
+                new_light = "gamma"
+                reason_light = "thiếu sáng"
+            else:
+                new_light = "none"
+        else:
+            if is_backlit:
+                new_light = "clahe"
+                reason_light = "ngược sáng"
+            elif is_overexposed:
+                new_light = "gamma_dark"
+                reason_light = "cháy sáng"
+            elif mean_y < 95.0:
+                new_light = "gamma"
+                reason_light = "thiếu sáng"
+            elif std_y < 28.0:
+                new_light = "clahe"
+                reason_light = "tương phản thấp"
+            else:
+                new_light = "none"
+
+        # 2) Chọn lọc khử nhiễu (có hysteresis)
+        reason_noise = ""
+        if self.denoise_mode == "median":
+            if impulse_ratio >= 0.004:
+                new_denoise = "median"
+                reason_noise = "nhiễu hạt"
+            elif noise_score >= 3.8:
+                new_denoise = "gaussian"
+                reason_noise = "nhiễu mịn"
+            else:
+                new_denoise = "none"
+        elif self.denoise_mode == "gaussian":
+            if impulse_ratio >= 0.008:
+                new_denoise = "median"
+                reason_noise = "nhiễu hạt"
+            elif noise_score >= 2.8:
+                new_denoise = "gaussian"
+                reason_noise = "nhiễu mịn"
+            else:
+                new_denoise = "none"
+        else:
+            if impulse_ratio >= 0.008:
+                new_denoise = "median"
+                reason_noise = "nhiễu hạt"
+            elif noise_score >= 3.8:
+                new_denoise = "gaussian"
+                reason_noise = "nhiễu mịn"
+            else:
+                new_denoise = "none"
+
+        self.denoise_mode = new_denoise
+        self.light_mode = new_light
+        self.label = self._format_label(new_denoise, new_light, reason_light, reason_noise)
+        return self.denoise_mode, self.light_mode, self.label

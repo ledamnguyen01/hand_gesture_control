@@ -65,6 +65,7 @@ class HandTracker:
             self._hands = self._mp_hands.Hands(
                 static_image_mode=False,
                 max_num_hands=max_hands,
+                model_complexity=0,
                 min_detection_confidence=min_det_conf,
                 min_tracking_confidence=min_track_conf,
             )
@@ -91,14 +92,20 @@ class HandTracker:
         Trả về None nếu không thấy bàn tay trong khung hình.
         """
         h, w, _ = frame_rgb.shape
+        # Giảm kích thước đầu vào MediaPipe xuống 384px ngang để tăng ~2x FPS trên CPU
+        # (tọa độ landmark chuẩn hóa [0..1] nên khi nhân lại w, h vẫn giữ nguyên hệ 640x480)
+        if w > 384:
+            infer_rgb = cv2.resize(frame_rgb, (384, max(1, int(h * 384 / w))), interpolation=cv2.INTER_LINEAR)
+        else:
+            infer_rgb = frame_rgb
 
         if not self._use_tasks:
-            results = self._hands.process(frame_rgb)
+            results = self._hands.process(infer_rgb)
             if not results.multi_hand_landmarks:
                 return None
             hand_lms = results.multi_hand_landmarks[0].landmark
         else:
-            rgb_contig = np.ascontiguousarray(frame_rgb, dtype=np.uint8)
+            rgb_contig = np.ascontiguousarray(infer_rgb, dtype=np.uint8)
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_contig)
             ts_ms = max(int(time.monotonic() * 1000), self._last_timestamp_ms + 1)
             self._last_timestamp_ms = ts_ms
