@@ -9,8 +9,8 @@ FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
 
 # Vùng quan tâm (ROI) co lề: (trái, trên, phải, dưới) theo pixel
-# Giúp người dùng đưa con trỏ tới sát 4 góc màn hình mà không phải vươn tay quá xa
-ROI_MARGIN = (90, 60, 90, 100)
+# Lề thoáng (~78% khung hình) giúp di tay thoải mái mà vẫn chạm sát được 4 góc màn hình
+ROI_MARGIN = (45, 35, 45, 55)
 
 # 2. Tham số tiền xử lý miền không gian (Chương 2)
 DENOISE_KSIZE = 5            # Kích thước cửa sổ lọc Gaussian / Median (số lẻ: 3 hoặc 5)
