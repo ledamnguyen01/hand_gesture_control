@@ -98,6 +98,12 @@ GESTURE_ROWS = [
     ("OPEN_PALM", "Xòe 5 ngón (1.0s)", "Xóa toàn bộ nét"),
 ]
 
+TEAM_MEMBERS = [
+    ("24110040", "Lê Đàm Nguyên"),
+    ("24110050", "Phan Thế Quân"),
+    ("24110060", "Nguyễn Võ Mạnh Tiến"),
+]
+
 
 class _BITMAPINFOHEADER(ctypes.Structure):
     _fields_ = [
@@ -373,7 +379,8 @@ class HandGestureApp:
             text=(
                 "Camera đang tắt\n"
                 "Nhấn 'Bật Cam' ở bảng kính mờ bên phải để khởi chạy\n"
-                "(Nắm tay 1.2s hoặc F10: Thu gọn · F8: Bút vẽ · F9: Tạm dừng · F11/Esc: Cửa sổ)"
+                "(Nắm tay 1.2s hoặc F10: Thu gọn · F8: Bút vẽ · F9: Tạm dừng · F11/Esc: Cửa sổ)\n\n"
+                "Nhóm 12 — 24110040 Lê Đàm Nguyên  |  24110050 Phan Thế Quân  |  24110060 Nguyễn Võ Mạnh Tiến"
             ),
             bg="#0B0F17",
             fg=PALETTE["muted"],
@@ -780,7 +787,21 @@ class HandGestureApp:
             lr.pack(side="right", padx=(0, 6), pady=1)
             self.gesture_row_widgets[key] = (row_fr, ll, lr)
 
-        # 4) Dòng trạng thái thao tác ngắn gọn ở đáy bảng
+        self._make_divider(scroll)
+
+        # 4) Thông tin thành viên nhóm (MSSV & Họ tên)
+        ctk.CTkLabel(scroll, text="THÀNH VIÊN NHÓM 12", font=("Segoe UI", 10, "bold"), text_color=PALETTE["muted"]).pack(
+            anchor="w", padx=4, pady=(4, 3)
+        )
+        member_card = ctk.CTkFrame(scroll, fg_color=PALETTE["surface"], corner_radius=8, border_width=1, border_color=PALETTE["divider"])
+        member_card.pack(fill="x", padx=4, pady=(0, 6))
+        for mssv, full_name in TEAM_MEMBERS:
+            m_row = ctk.CTkFrame(member_card, fg_color="transparent")
+            m_row.pack(fill="x", padx=8, pady=2)
+            ctk.CTkLabel(m_row, text=mssv, font=("Consolas", 10, "bold"), text_color=PALETTE["accent_text"]).pack(side="left")
+            ctk.CTkLabel(m_row, text=full_name, font=("Segoe UI", 10), text_color=PALETTE["ink"]).pack(side="right")
+
+        # 5) Dòng trạng thái thao tác ngắn gọn ở đáy bảng
         footer = ctk.CTkFrame(outer, fg_color="transparent")
         footer.pack(fill="x", padx=10, pady=(2, 8))
 
@@ -1495,7 +1516,11 @@ class HandGestureApp:
             text="Bật Cam", state="normal", fg_color=PALETTE["accent"], hover_color=PALETTE["accent_hover"]
         )
         self._clear_video_image(
-            reason or "Camera đang tắt\nNhấn 'Bật Cam' ở bảng kính mờ bên phải để khởi chạy"
+            reason or (
+                "Camera đang tắt\n"
+                "Nhấn 'Bật Cam' ở bảng kính mờ bên phải để khởi chạy\n\n"
+                "Nhóm 12 — 24110040 Lê Đàm Nguyên  |  24110050 Phan Thế Quân  |  24110060 Nguyễn Võ Mạnh Tiến"
+            )
         )
         self._update_status_badge("OFF", "Camera tắt")
         self._highlight_gesture_row(None)
