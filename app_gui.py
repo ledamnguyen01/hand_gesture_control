@@ -326,13 +326,11 @@ class HandGestureApp:
         # Cache trạng thái UI để tránh gọi .configure() thừa
         self._last_highlight_key: str | None = None
         self._last_badge_key: tuple | None = None
-        self._last_log_snapshot: str = ""
         self._last_action_msg: str = ""
         self._current_badge_args: tuple[str, str, str | None] = ("OFF", "Camera tắt", None)
 
         # Biến giao diện & tham chiếu widget
         self.prep_var = tk.StringVar(value="Tự động (Auto)")
-        self.profile_var = tk.StringVar(value="Tự do")
         self.selected_brush = "Do"
         self._last_brush_color = "Do"
         self.swatch_buttons: dict[str, ctk.CTkButton] = {}
@@ -358,8 +356,10 @@ class HandGestureApp:
         self.root.bind("<F11>", lambda _e: self._toggle_fullscreen())
         self.root.bind("<Escape>", lambda _e: self._exit_fullscreen())
         self.root.bind("<Configure>", lambda _e: self._reposition_hud_panel())
+        self.root.bind("<FocusIn>", lambda _e: self._lift_hud_panel())
         self.root.bind("<Unmap>", self._on_root_unmap)
         self.root.bind("<Map>", self._on_root_map)
+        self.video_label.bind("<ButtonPress-1>", lambda _e: self._lift_hud_panel())
 
         if sys.platform == "win32":
             self._poll_global_hotkey()
@@ -413,11 +413,21 @@ class HandGestureApp:
             # Ẩn thẻ HUD trắng khi cửa sổ chính đang hiện để không đè lên bảng phải
             self.overlay.set_hud_visible(False)
 
+    def _lift_hud_panel(self) -> None:
+        if self.hud_win is None or not self.hud_win.winfo_exists() or self.is_mini_mode:
+            return
+        try:
+            if self.root.state() in ("normal", "zoomed"):
+                self.hud_win.deiconify()
+                self.hud_win.lift()
+        except Exception:
+            pass
+
     def _reposition_hud_panel(self) -> None:
         if self.hud_win is None or not self.hud_win.winfo_exists() or self.is_mini_mode:
             return
         try:
-            if self.root.state() != "normal":
+            if self.root.state() not in ("normal", "zoomed"):
                 return
             rx = self.root.winfo_rootx()
             ry = self.root.winfo_rooty()
@@ -430,6 +440,8 @@ class HandGestureApp:
             pos_x = rx + rw - panel_w - 14
             pos_y = ry + 14
             self.hud_win.geometry(f"{panel_w}x{panel_h}+{pos_x}+{pos_y}")
+            self.hud_win.deiconify()
+            self.hud_win.lift()
         except Exception:
             pass
 
@@ -550,27 +562,6 @@ class HandGestureApp:
             command=self._enter_mini_mode,
         )
         self.btn_mini.grid(row=0, column=1, sticky="ew", padx=(3, 0))
-
-        # Profile ngữ cảnh (Tự do vs Thuyết trình)
-        prof_row = ctk.CTkFrame(scroll, fg_color="transparent")
-        prof_row.pack(fill="x", padx=4, pady=(0, 6))
-        ctk.CTkLabel(prof_row, text="Profile:", font=("Segoe UI", 11), text_color=PALETTE["muted"]).pack(
-            side="left", padx=(0, 6)
-        )
-        self.profile_seg = ctk.CTkSegmentedButton(
-            prof_row,
-            values=["Tự do", "Thuyết trình"],
-            variable=self.profile_var,
-            height=26,
-            font=("Segoe UI", 11, "bold"),
-            selected_color=PALETTE["accent"],
-            selected_hover_color=PALETTE["accent_hover"],
-            unselected_color=PALETTE["surface"],
-            unselected_hover_color=PALETTE["surface_hover"],
-            text_color="#FFFFFF",
-            command=self._on_profile_change,
-        )
-        self.profile_seg.pack(side="right", fill="x", expand=True)
 
         # Bộ lọc ảnh Chương 2 (Tự động Auto / Thủ công)
         prep_row = ctk.CTkFrame(scroll, fg_color="transparent")
@@ -789,7 +780,7 @@ class HandGestureApp:
             lr.pack(side="right", padx=(0, 6), pady=1)
             self.gesture_row_widgets[key] = (row_fr, ll, lr)
 
-        # 4) Action + Telemetry Log ở đáy bảng (không bao giờ bị thẻ HUD trắng đè)
+        # 4) Dòng trạng thái thao tác ngắn gọn ở đáy bảng
         footer = ctk.CTkFrame(outer, fg_color="transparent")
         footer.pack(fill="x", padx=10, pady=(2, 8))
 
@@ -800,21 +791,7 @@ class HandGestureApp:
             text_color=PALETTE["muted"],
             anchor="w",
         )
-        self.action_label.pack(fill="x", pady=(0, 4))
-
-        self.telemetry_label = ctk.CTkLabel(
-            footer,
-            text="> hud ready\n> S=---  d=----  [-----]\n> Vol: --%",
-            font=("Consolas", 10),
-            text_color="#94E2D5",
-            fg_color="#0D121B",
-            corner_radius=8,
-            justify="left",
-            anchor="w",
-            padx=8,
-            pady=6,
-        )
-        self.telemetry_label.pack(fill="x")
+        self.action_label.pack(fill="x")
 
         self.root.after(60, self._reposition_hud_panel)
 
@@ -1238,16 +1215,6 @@ class HandGestureApp:
         self._sync_swatch_visuals()
         self._set_action_msg(f"Bút: {label_map.get(name, name)}")
 
-    def _on_profile_change(self, val: str) -> None:
-        prof = "present" if val == "Thuyết trình" else "free"
-        self.unified_ctrl.set_profile(prof)
-        msg = (
-            "Profile Thuyết trình: đã khóa chuột, chỉ giữ Slide & Vẽ/Laser"
-            if prof == "present"
-            else "Profile Tự do: mở toàn bộ chức năng"
-        )
-        self._set_action_msg(msg)
-
     def _sync_draw_mode_visuals(self) -> None:
         is_draw = self.unified_ctrl.draw_mode
         if is_draw:
@@ -1593,21 +1560,6 @@ class HandGestureApp:
 
         self._last_highlight_key = row_key
 
-    def _update_telemetry_log(self, features: dict | None, status: str, gesture: str) -> None:
-        logs = self.ar_hud.get_recent_logs(1)
-        top_line = logs[0] if logs else f"> [{status.lower()}] {gesture}"
-        if features is not None:
-            bits = "".join(str(b) for b in features["fingers"])
-            feat_line = f"> S={int(features['palm_size'])}px d={features['pinch_dist']:.2f} [{bits}]"
-        else:
-            feat_line = "> S=---  d=----  [-----]"
-        vol_pct = self.unified_ctrl.vol_ctrl.last_volume_percent
-        vol_line = f"> Vol: {vol_pct}%" if (vol_pct is not None and vol_pct >= 0) else "> Vol: --%"
-        snapshot = f"{top_line}\n{feat_line}\n{vol_line}"
-        if snapshot != self._last_log_snapshot:
-            self._last_log_snapshot = snapshot
-            self.telemetry_label.configure(text=snapshot)
-
     # ------------------------------------------------------------------
     # VÒNG LẶP XỬ LÝ KHUNG HÌNH (4:3 SẮC NÉT, LASER TỰ TAN, FPS THỰC)
     # ------------------------------------------------------------------
@@ -1631,7 +1583,7 @@ class HandGestureApp:
         self._last_frame_seq = seq
 
         try:
-            is_window_visible = (not self.is_mini_mode) and (self.root.state() == "normal")
+            is_window_visible = (not self.is_mini_mode) and (self.root.state() in ("normal", "zoomed"))
         except Exception:
             is_window_visible = not self.is_mini_mode
 
@@ -1845,7 +1797,6 @@ class HandGestureApp:
                 self.video_label.configure(image=photo, text="")
 
             self._highlight_gesture_row(raw_gesture if not self.is_paused else None)
-            self._update_telemetry_log(features, badge_status, res.gesture)
             self._set_action_msg(action_msg)
 
         # Đo tổng thời gian thực sự của cả vòng (gồm cả render khi cửa sổ đang mở)

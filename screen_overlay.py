@@ -64,6 +64,10 @@ class ScreenOverlay:
         self.win.geometry(f"{self.screen_w}x{self.screen_h}+0+0")
         self.win.attributes("-topmost", True)
         self.win.attributes("-transparentcolor", TRANSPARENT_KEY)
+        try:
+            self.win.attributes("-alpha", 0.72)
+        except Exception:
+            pass
         self.win.configure(bg=TRANSPARENT_KEY)
 
         self.canvas = tk.Canvas(
@@ -164,6 +168,7 @@ class ScreenOverlay:
             self._last_hud_key = None
         else:
             self.canvas.tag_raise("desktop_hud")
+            self._enable_click_through()
             self.bring_to_top()
 
     def update_hud(
@@ -321,6 +326,7 @@ class ScreenOverlay:
             pass
         if not self._hwnd:
             return
+        self._enable_click_through()
         try:
             ctypes.windll.user32.SetWindowPos(
                 self._hwnd,
