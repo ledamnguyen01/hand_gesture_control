@@ -162,6 +162,33 @@ class TestMouseController(unittest.TestCase):
         mc.handle({"index_tip": (320.0, 245.0), "pinch_dist": 0.70}, "TWO_FINGERS", now=1.2)
         self.assertEqual(gui.events[-1], ("scroll", -120))
 
+    def test_adaptive_ema_precision_vs_fast_sweep(self):
+        gui = MockGUI()
+        mc = MouseController(screen_size=(1920, 1080), gui_backend=gui)
+        # Đặt vị trí ban đầu tại tâm ROI
+        mc.handle({"index_tip": (320.0, 240.0), "pinch_dist": 0.80}, "ONE_FINGER", now=1.0)
+        x0 = mc.ema_x
+        # Di chậm 2 px trên ảnh (~7 px trên màn hình) -> α thấp (~0.18), dịch chuyển rất êm
+        mc.handle({"index_tip": (322.0, 240.0), "pinch_dist": 0.80}, "ONE_FINGER", now=1.03)
+        slow_step = mc.ema_x - x0
+        self.assertLess(slow_step, 3.0)
+
+        # Vẩy nhanh 120 px trên ảnh (~420 px trên màn hình) -> α cao (0.72), bám sát không trễ
+        x1 = mc.ema_x
+        mc.handle({"index_tip": (442.0, 240.0), "pinch_dist": 0.80}, "ONE_FINGER", now=1.06)
+        fast_step = mc.ema_x - x1
+        self.assertGreater(fast_step, 250.0)
+
+    def test_wider_pinch_freeze_locks_cursor_early(self):
+        gui = MockGUI()
+        mc = MouseController(screen_size=(1920, 1080), gui_backend=gui)
+        mc.handle({"index_tip": (320.0, 240.0), "pinch_dist": 0.80, "side_pinch_dist": 0.80}, "ONE_FINGER", now=1.0)
+        cnt = len(gui.events)
+        # Vùng sắp chụm mở rộng (0.48 < 0.50) và side pinch (0.32 < 0.34) đều đóng băng con trỏ
+        mc.handle({"index_tip": (340.0, 250.0), "pinch_dist": 0.48, "side_pinch_dist": 0.60}, "ONE_FINGER", now=1.03)
+        mc.handle({"index_tip": (345.0, 255.0), "pinch_dist": 0.70, "side_pinch_dist": 0.32}, "ONE_FINGER", now=1.06)
+        self.assertEqual(len(gui.events), cnt)
+
 
 class TestPowerPointController(unittest.TestCase):
     def test_three_and_four_fingers_slide_keys(self):

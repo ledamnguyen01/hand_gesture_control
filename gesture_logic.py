@@ -178,7 +178,7 @@ def classify_raw_gesture(features: dict, was_pinching: bool = False) -> str:
     if fingers == [0, 1, 1, 1, 1]:
         return "FOUR_FINGERS"
 
-    # 9. Xòe cả 5 ngón -> giữ 0.8s để xóa nét vẽ trên màn hình
+    # 9. Xòe cả 5 ngón -> giữ 1.0s để xóa nét vẽ trên màn hình
     if fingers == [1, 1, 1, 1, 1]:
         return "OPEN_PALM"
 
@@ -211,6 +211,7 @@ class GestureStabilizer:
         hold_sec: float = 0.0,
         gesture_hold_secs: dict[str, float] | None = None,
         lock_on_fist: bool = True,
+        hold_grace_frames: int = config.HOLD_GRACE_FRAMES,
     ):
         self.stability_frames = stability_frames
         self.cooldown_sec = cooldown_sec
@@ -219,15 +220,18 @@ class GestureStabilizer:
             k: max(0.0, float(v)) for k, v in (gesture_hold_secs or {}).items()
         }
         self.lock_on_fist = bool(lock_on_fist)
+        self.hold_grace_frames = max(0, int(hold_grace_frames))
         self._candidate_gesture: str | None = None
         self._candidate_start: float | None = None
         self._stable_count: int = 0
+        self._unknown_grace: int = 0
         self._last_trigger_time: float = 0.0
 
     def reset_counter(self) -> None:
         self._candidate_gesture = None
         self._candidate_start = None
         self._stable_count = 0
+        self._unknown_grace = 0
 
     def update(
         self,
@@ -254,8 +258,19 @@ class GestureStabilizer:
             self.reset_counter()
             return StabilizerResult(status="CONTINUOUS", gesture=raw_gesture, should_reset=False)
 
-        # Nhánh 4: Lệnh rời rạc -> nếu UNKNOWN hoặc còn trong cooldown thì chưa đếm
+        # Nhánh 4: Lệnh rời rạc -> cho phép chịu lỗi thoáng qua tối đa hold_grace_frames khung UNKNOWN
         if raw_gesture == "UNKNOWN":
+            if self._candidate_gesture is not None and self._unknown_grace < self.hold_grace_frames:
+                self._unknown_grace += 1
+                held = now - (self._candidate_start if self._candidate_start is not None else now)
+                req = self.gesture_hold_secs.get(self._candidate_gesture, self.hold_sec)
+                prog = min(1.0, max(0.0, held / req)) if req > 0.0 else 0.0
+                return StabilizerResult(
+                    status="PENDING",
+                    gesture=self._candidate_gesture,
+                    should_reset=False,
+                    hold_progress=prog,
+                )
             self.reset_counter()
             return StabilizerResult(status="PENDING", gesture="UNKNOWN", should_reset=False)
 
@@ -265,10 +280,12 @@ class GestureStabilizer:
 
         if raw_gesture == self._candidate_gesture:
             self._stable_count += 1
+            self._unknown_grace = 0
         else:
             self._candidate_gesture = raw_gesture
             self._candidate_start = now
             self._stable_count = 1
+            self._unknown_grace = 0
 
         # Tính tiến độ giữ theo thời gian (ưu tiên thời gian giữ riêng theo từng cử chỉ nếu có)
         held = now - (self._candidate_start if self._candidate_start is not None else now)

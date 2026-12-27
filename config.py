@@ -29,14 +29,15 @@ MP_MIN_TRACKING_CONF = 0.50
 FINGER_EXTEND_RATIO = 1.1         # Biên 1.1: dist(TIP, P0) > 1.1 * dist(PIP, P0) tránh nhấp nháy 0/1
 PINCH_THRESHOLD = 0.38            # Ngưỡng vào chụm đầu ngón cái–trỏ: d_norm(P4, P8) < 0.38
 PINCH_RELEASE_THRESHOLD = 0.43    # Ngưỡng nhả chụm đầu ngón (hysteresis): chống nhấp nháy khi kéo thả
-PINCH_FREEZE_THRESHOLD = 0.46     # Vùng sắp chụm đầu ngón: đóng băng tọa độ chuột tránh trượt điểm click
+PINCH_FREEZE_THRESHOLD = 0.50     # Vùng sắp chụm đầu ngón: đóng băng sớm tọa độ chuột tránh trượt điểm click
 SIDE_PINCH_THRESHOLD = 0.22       # Chạm ngón cái vào cạnh đốt 2–3 ngón trỏ (chỉ kích hoạt khi ngón giữa gập)
 SIDE_PINCH_RELEASE_THRESHOLD = 0.28
-SIDE_PINCH_FREEZE_THRESHOLD = 0.30
+SIDE_PINCH_FREEZE_THRESHOLD = 0.34
 
 # 5. Tham số tách luồng chống nhiễu (Hình 3.2)
 STABILITY_FRAMES = 4              # Số khung liên tiếp tối thiểu khi hold_sec = 0
 HOLD_DURATION_SEC = 0.4           # Thời gian giữ lệnh rời rạc mặc định (slide / loa / undo)
+HOLD_GRACE_FRAMES = 2             # Bỏ qua tối đa 2 khung UNKNOWN thoáng qua khi đang giữ lệnh để không tụt tiến độ
 PENDING_GRACE_FRAMES = 5          # Số khung đệm bỏ qua nhiễu thoáng qua trước khi xả kéo thả / ngắt nét
 COOLDOWN_SEC = 0.55               # Thời gian chờ giữa 2 lệnh rời rạc
 CLEAR_HOLD_SEC = 1.0              # Giữ xòe 5 ngón 1.0s để xóa sạch nét vẽ trên màn hình (tách riêng slider)
@@ -44,7 +45,11 @@ DRAW_TOGGLE_HOLD_SEC = 1.2        # Giữ ký hiệu Trỏ + Út đủ 1.2s đ�
 MINI_TOGGLE_HOLD_SEC = 1.2        # Giữ Nắm tay đủ 1.2s để Thu gọn / Mở rộng cửa sổ (vẫn ngắt chuột/bút ngay khi nắm)
 DRAG_HOLD_SEC = 0.35              # Giữ chụm > 0.35s để chuyển từ Click sang Kéo thả
 
-# 6. Tham số làm mượt con trỏ chuột (EMA + Dead-zone)
-EMA_ALPHA = 0.42                  # Hệ số làm mượt EMA cho chuột (cân bằng giữa mượt và độ nhạy)
+# 6. Tham số làm mượt con trỏ chuột (Adaptive EMA theo vận tốc + Dead-zone)
+EMA_ALPHA = 0.42                  # Hệ số EMA tham chiếu mặc định
+EMA_ALPHA_MIN = 0.18              # Rê chậm nhắm nút nhỏ -> α thấp giúp con trỏ đầm, triệt rung tay
+EMA_ALPHA_MAX = 0.72              # Vẩy tay nhanh qua màn hình -> α cao giúp bám sát, không trễ đuôi
+EMA_SPEED_LOW_PX = 6.0            # Biên vận tốc thấp (px/khung) bắt đầu tăng α
+EMA_SPEED_HIGH_PX = 85.0          # Biên vận tốc cao (px/khung) đạt α tối đa
 DRAW_EMA_ALPHA = 0.58             # Hệ số EMA nhạy hơn cho bút vẽ để bám kịp nét khi di chuyển nhanh
 DEAD_ZONE_PX = 3.0                # Bỏ qua rung nhỏ dưới 3 pixel

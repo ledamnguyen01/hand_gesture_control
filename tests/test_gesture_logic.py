@@ -309,6 +309,32 @@ class TestGestureStabilizer(unittest.TestCase):
         r_ok = st.update("TWO_FINGERS", now=1.66)
         self.assertEqual(r_ok.status, "TRIGGERED")
 
+    def test_unknown_grace_frames_preserve_hold_progress(self):
+        st = GestureStabilizer(
+            stability_frames=3,
+            cooldown_sec=0.5,
+            hold_sec=0.4,
+            hold_grace_frames=2,
+        )
+        st.update("THREE_FINGERS", now=10.00)
+        st.update("THREE_FINGERS", now=10.15)
+        # 2 khung UNKNOWN thoáng qua -> vẫn giữ nguyên tiến độ, KHÔNG tụt về 0%
+        r_g1 = st.update("UNKNOWN", now=10.20)
+        r_g2 = st.update("UNKNOWN", now=10.25)
+        self.assertEqual(r_g1.status, "PENDING")
+        self.assertEqual(r_g1.gesture, "THREE_FINGERS")
+        self.assertGreater(r_g2.hold_progress, 0.5)
+        # Quay lại cử chỉ đúng và đủ thời gian -> kích hoạt mượt mà
+        r_trig = st.update("THREE_FINGERS", now=10.45)
+        self.assertEqual(r_trig.status, "TRIGGERED")
+        # Nếu mất dấu quá 2 khung UNKNOWN liên tiếp -> reset bình thường
+        st.update("THREE_FINGERS", now=12.00)
+        st.update("UNKNOWN", now=12.05)
+        st.update("UNKNOWN", now=12.10)
+        r_drop = st.update("UNKNOWN", now=12.15)
+        self.assertEqual(r_drop.gesture, "UNKNOWN")
+        self.assertEqual(r_drop.hold_progress, 0.0)
+
     def test_discrete_hold_duration_progress_and_trigger(self):
         st = GestureStabilizer(stability_frames=3, cooldown_sec=0.5, hold_sec=1.0)
         r1 = st.update("THREE_FINGERS", now=10.0)

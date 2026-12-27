@@ -106,12 +106,15 @@ class MouseController:
             self.ema_x, self.ema_y = raw_x, raw_y
             return self.ema_x, self.ema_y
 
-        # Dead-zone: bỏ qua dao động rất nhỏ dưới 3–5 pixel
-        if abs(raw_x - self.ema_x) < config.DEAD_ZONE_PX and abs(raw_y - self.ema_y) < config.DEAD_ZONE_PX:
+        # Dead-zone hình tròn: bỏ qua rung nhỏ dưới DEAD_ZONE_PX pixel
+        dist = float(np.hypot(raw_x - self.ema_x, raw_y - self.ema_y))
+        if dist < config.DEAD_ZONE_PX:
             return self.ema_x, self.ema_y
 
-        # Công thức EMA: x_mượt = alpha * x_đo + (1 - alpha) * x_trước
-        alpha = config.EMA_ALPHA
+        # Adaptive EMA theo vận tốc: đi chậm -> α thấp (đầm tay), vẩy nhanh -> α cao (ít trễ)
+        speed_span = max(config.EMA_SPEED_HIGH_PX - config.EMA_SPEED_LOW_PX, 1.0)
+        t = max(0.0, min(1.0, (dist - config.EMA_SPEED_LOW_PX) / speed_span))
+        alpha = config.EMA_ALPHA_MIN + t * (config.EMA_ALPHA_MAX - config.EMA_ALPHA_MIN)
         self.ema_x = alpha * raw_x + (1.0 - alpha) * self.ema_x
         self.ema_y = alpha * raw_y + (1.0 - alpha) * self.ema_y
         return self.ema_x, self.ema_y
