@@ -137,17 +137,19 @@ class MouseController:
                 self._gui.click()
                 return "Click trai"
 
-        # 2. Cuộn trang lên/xuống theo dấu độ lệch dọc Δy khi giơ 2 ngón
+        # 2. Cuộn trang mượt tỉ lệ theo vận tốc dọc Δy khi giơ 2 ngón
         if gesture == "TWO_FINGERS":
             cur_y = index_tip[1]
             if self._prev_scroll_y is None:
                 self._prev_scroll_y = cur_y
                 return "San sang cuon"
             dy = cur_y - self._prev_scroll_y
-            if abs(dy) > 10.0:
+            if abs(dy) > 4.0:
                 # Đưa tay lên (dy < 0) -> cuộn lên (+); đưa tay xuống (dy > 0) -> cuộn xuống (-)
-                scroll_amount = 120 if dy < 0 else -120
-                self._gui.scroll(scroll_amount)
+                scroll_amount = int(max(-360, min(360, -dy * 16.0)))
+                if scroll_amount == 0:
+                    scroll_amount = 60 if dy < 0 else -60
+                self._scroll_wheel(scroll_amount)
                 self._prev_scroll_y = cur_y
                 return "Cuon len" if scroll_amount > 0 else "Cuon xuong"
             return "Giu 2 ngon"
@@ -188,6 +190,13 @@ class MouseController:
             ctypes.windll.user32.SetCursorPos(x, y)
         else:
             self._gui.moveTo(x, y)
+
+    def _scroll_wheel(self, amount: int) -> None:
+        """Cuộn chuột trực tiếp qua Win32 mouse_event(MOUSEEVENTF_WHEEL) để mượt ở ngoài app."""
+        if self._use_win32_move:
+            ctypes.windll.user32.mouse_event(0x0800, 0, 0, int(amount), 0)
+        else:
+            self._gui.scroll(int(amount))
 
 
 class PowerPointController:

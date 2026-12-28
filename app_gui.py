@@ -328,6 +328,7 @@ class HandGestureApp:
         self.prev_time = time.perf_counter()
         self._fps_ema: float = 0.0
         self._last_total_ms: float = 0.0
+        self._timer_period_active: bool = False
 
         # Cache trạng thái UI để tránh gọi .configure() thừa
         self._last_highlight_key: str | None = None
@@ -1481,6 +1482,7 @@ class HandGestureApp:
         self._last_total_ms = 0.0
         self.auto_prep.reset()
         self.prev_time = time.perf_counter()
+        self._set_background_perf_boost(True)
         self.btn_cam.configure(
             text="Tắt Cam", state="normal", fg_color=PALETTE["red"], hover_color=PALETTE["red_hover"]
         )
@@ -1508,6 +1510,7 @@ class HandGestureApp:
         self._was_pinching = False
         self._draw_sign_armed = True
         self._fist_armed = True
+        self._set_background_perf_boost(False)
         self.overlay.set_hud_visible(False)
         self.overlay.clear_laser()
         if self.cam_reader is not None:
@@ -1549,10 +1552,52 @@ class HandGestureApp:
         else:
             dot, bg, fg, txt = PALETTE["muted"], PALETTE["surface"], PALETTE["muted"], f"IDLE | {gesture}"
 
-        self.status_dot.configure(fg_color=dot)
-        self.badge_state.configure(text=txt, fg_color=bg, text_color=fg)
+        if not self.is_mini_mode:
+            self.status_dot.configure(fg_color=dot)
+            self.badge_state.configure(text=txt, fg_color=bg, text_color=fg)
         if self.mini_badge is not None and self.mini_win is not None and self.mini_win.winfo_exists():
             self.mini_badge.configure(text=txt[:20], fg_color=bg, text_color=fg)
+
+    def _set_background_perf_boost(self, enable: bool) -> None:
+        """Giữ ưu tiên CPU và độ phân giải timer 1 ms trên Windows để không bị khựng khi chạy nền sau PowerPoint/Chrome."""
+        if sys.platform != "win32":
+            return
+        try:
+            proc = ctypes.windll.kernel32.GetCurrentProcess()
+            if enable:
+                # ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
+                ctypes.windll.kernel32.SetPriorityClass(proc, 0x00008000)
+                if not self._timer_period_active:
+                    ctypes.windll.winmm.timeBeginPeriod(1)
+                    self._timer_period_active = True
+            else:
+                # NORMAL_PRIORITY_CLASS = 0x00000020
+                ctypes.windll.kernel32.SetPriorityClass(proc, 0x00000020)
+                if self._timer_period_active:
+                    ctypes.windll.winmm.timeEndPeriod(1)
+                    self._timer_period_active = False
+        except Exception:
+            pass
+
+    def _is_app_foreground(self) -> bool:
+        """Trả về True nếu cửa sổ chính hoặc bảng HUD của app đang nằm ở foreground (chưa bị Alt+Tab che mất)."""
+        if sys.platform != "win32":
+            return True
+        try:
+            fg = ctypes.windll.user32.GetForegroundWindow()
+            if not fg:
+                return False
+            own_hwnds = set()
+            for w in (self.root, self.hud_win):
+                if w is not None and w.winfo_exists():
+                    wid = w.winfo_id()
+                    parent = ctypes.windll.user32.GetParent(wid)
+                    own_hwnds.add(wid)
+                    if parent:
+                        own_hwnds.add(parent)
+            return fg in own_hwnds
+        except Exception:
+            return True
 
     def _highlight_gesture_row(self, gesture: str | None) -> None:
         row_key = gesture
@@ -1609,7 +1654,11 @@ class HandGestureApp:
         self._last_frame_seq = seq
 
         try:
-            is_window_visible = (not self.is_mini_mode) and (self.root.state() in ("normal", "zoomed"))
+            is_window_visible = (
+                (not self.is_mini_mode)
+                and (self.root.state() in ("normal", "zoomed"))
+                and self._is_app_foreground()
+            )
         except Exception:
             is_window_visible = not self.is_mini_mode
 
@@ -1761,11 +1810,12 @@ class HandGestureApp:
             vol_dir = self.unified_ctrl.vol_ctrl.last_volume_dir
 
         if not self.is_paused and hold_ratio > 0.0 and clear_hint is None:
+            pct_step = int(hold_ratio * 10) * 10
             if res.gesture == "FIST":
                 next_lbl = "Mở rộng" if self.is_mini_mode else "Thu gọn"
-                clear_hint = f"{next_lbl} {int(hold_ratio * 100)}% | Nắm tay"
+                clear_hint = f"{next_lbl} {pct_step}% | Nắm tay"
             else:
-                clear_hint = f"Giữ {int(hold_ratio * 100)}% | {res.gesture}"
+                clear_hint = f"Giữ {pct_step}% | {res.gesture}"
         elif not self.is_paused and draw_mode_on and clear_hint is None and res.gesture != "FIST":
             tool_lbl = "LASER" if self.selected_brush == "Laser" else "BÚT VẼ"
             clear_hint = f"{tool_lbl} | 1 ngón vẽ" if res.gesture == "ONE_FINGER" else f"{tool_lbl} | Nhấc bút"
